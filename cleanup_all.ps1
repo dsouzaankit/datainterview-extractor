@@ -163,7 +163,7 @@ if ($chosen -contains 'Markdown') {
 if ($chosen -contains 'Records' -and (Test-Path $DataDir)) {
     foreach ($x in Get-ChildItem $DataDir -Force) {
         $ours = if ($x.PSIsContainer) {
-            -not (Get-ChildItem $x.FullName -File -Force | Where-Object { $_.Name -notmatch '^(q_|err_).+\.json$|^_meta\.json$' })
+            -not (Get-ChildItem $x.FullName -File -Force | Where-Object { $_.Name -notmatch '^(q_|err_).+\.json$|^_meta(_pdfs)?\.json$' })
         } else { $x.Name -match '^datainterview_.+\.json$' }
         if ($ours) { Add-Item 'Records' $x.FullName } else { $skipped.Add([pscustomobject]@{ Path = $x.FullName; Reason = 'not a saved-records file or folder' }) }
     }

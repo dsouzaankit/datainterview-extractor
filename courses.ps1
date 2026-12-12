@@ -7,8 +7,10 @@
       <root>\Roadmaps\<roadmap folder>\<NN course>\NN - Lesson title.md
       <root>\Roadmaps\<roadmap folder>\<NN course>\_index.md            (every lesson, with links)
   Records (for Markdown, resuming and -Rebuild): extraction_script\data\course_<course>\q_<lesson>.json
-  A lesson is skipped when what was asked for already exists: its PDF (any "NN - *.pdf" with its number)
-  and/or its record. Guided lessons (SQL, Polars, Spark) are opened step by step: every step goes into
+  A lesson is skipped when what was asked for already exists: its PDF and/or its record. A PDF counts only
+  when both its number and its title match the lesson (from the sidebar, else from the opened page); a PDF
+  with the lesson's number but another title is left alone and reported as CONFLICT. Matches are noted in
+  data\course_<course>\_meta_pdfs.json, so later runs need not open those lessons again. Guided lessons (SQL, Polars, Spark) are opened step by step: every step goes into
   one PDF, and each step is a section of the Markdown.
 #>
 
@@ -69,8 +71,26 @@ function Save-LessonPdf([string]$Path) {
     throw "PDF was not written in full: $Path"
 }
 
-function Get-LessonPdf([string]$Out, [int]$Num, [int]$Width) {
-    Get-ChildItem -LiteralPath $Out -Filter ("{0} - *.pdf" -f $Num.ToString().PadLeft($Width, '0')) -ErrorAction SilentlyContinue | Select-Object -First 1
+# A lesson title as a file name (the rule the PDFs and build_markdown.py's safe_name use)
+function Get-SafeTitle([string]$Title) {
+    $safe = (($Title -replace '[<>:"/\\|?*\x00-\x1f]', ' -') -replace '\s+', ' ').Trim()
+    if ($safe.Length -gt 120) { $safe = $safe.Substring(0, 120).Trim() }
+    if (-not $safe) { $safe = 'lesson' }
+    $safe
+}
+# Existing PDFs of a course folder by lesson number (any zero padding): @{ 3 = @(FileInfo, ...) }
+function Get-LessonPdfs([string]$Out) {
+    $map = @{}
+    foreach ($f in Get-ChildItem -LiteralPath $Out -Filter '*.pdf' -File -ErrorAction SilentlyContinue) {
+        if ($f.Name -match '^(\d+) - ') { $k = [int]$Matches[1]; $map[$k] = @($map[$k]) + $f | Where-Object { $_ } }
+    }
+    $map
+}
+# The file among $Files whose title part is $Title (case and spacing ignored), or $null
+function Find-TitledPdf($Files, [string]$Title) {
+    if (-not $Title) { return $null }
+    $want = Get-SafeTitle $Title
+    @($Files) | Where-Object { $_ -and (($_.BaseName -replace '^\d+ - ', '') -eq $want) } | Select-Object -First 1
 }
 
 # Combined file of a course's records, in lesson order, for the converter (_index.md, -Rebuild)
@@ -121,6 +141,13 @@ function Export-Course($Job) {
     [IO.File]::WriteAllText((Join-Path $store '_meta.json'), ([ordered]@{ section = 'course'; course = $Job.Course; total = $total; slugs = $slugs
         lessons = @($lessons | ForEach-Object { [ordered]@{ slug = ($_.href -split '/')[-1]; title = $_.title; href = $_.href } }) } | ConvertTo-Json -Depth 5), $Utf8)
     Write-Host "  $total lessons -> $out"
+    $pdfs = Get-LessonPdfs $out
+    $pdfMapPath = Join-Path $store '_meta_pdfs.json'          # lesson slug -> its PDF's file name
+    $pdfMap = @{}
+    if (Test-Path $pdfMapPath) {
+        try { (Get-Content $pdfMapPath -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $pdfMap[$_.Name] = $_.Value } } catch {}
+    }
+    $savePdfMap = { [IO.File]::WriteAllText($pdfMapPath, ([pscustomobject]$pdfMap | ConvertTo-Json -Depth 3), $Utf8) }
 
     $done = 0; $problems = @(); $gatedRun = 0
     for ($i = 0; $i -lt $total; $i++) {
@@ -128,9 +155,18 @@ function Export-Course($Job) {
         $n = $i + 1; $l = $lessons[$i]; $slug = $slugs[$i]
         $num = $n.ToString().PadLeft($width, '0')
         $recPath = Join-Path $store "q_$slug.json"
-        $needPdf = $wantPdf -and -not (Get-LessonPdf $out $n $width)
+        # PDF: 'done', 'print' (no PDF has this number), or 'check' (one has, under another title: open the page to see)
+        $pdfState = 'done'
+        if ($wantPdf) {
+            $have = @($pdfs[$n])
+            $known = $pdfMap[$slug]
+            if ($known -and ($known -match '^(\d+) - ') -and [int]$Matches[1] -eq $n -and ($have | Where-Object { $_.Name -eq $known })) { $pdfState = 'done' }
+            elseif (-not $have) { $pdfState = 'print' }
+            elseif ($hit = Find-TitledPdf $have $l.title) { $pdfState = 'done'; $pdfMap[$slug] = $hit.Name; & $savePdfMap }
+            else { $pdfState = 'check' }
+        }
         $needRec = $wantMd -and -not (Test-Path $recPath)
-        if (-not ($needPdf -or $needRec)) { $done++; continue }
+        if ($pdfState -eq 'done' -and -not $needRec) { $done++; continue }
         try {
             Open-Url "$Site$($l.href)"
             Use-CoursePage
@@ -144,6 +180,18 @@ function Export-Course($Job) {
                 continue
             }
             $gatedRun = 0
+            $conflict = $null
+            if ($pdfState -eq 'check') {
+                $h1 = Invoke-Js "((document.querySelector('h1') || {}).innerText || '').trim()"
+                if ($hit = Find-TitledPdf $have $h1) { $pdfState = 'done'; $pdfMap[$slug] = $hit.Name; & $savePdfMap }
+                else {
+                    $conflict = $have[0].Name
+                    $problems += "$n (CONFLICT)"
+                    Write-Host ("  {0} CONFLICT {1}: '{2}' has this number but is another lesson; left alone" -f $num, $l.href, $conflict) -ForegroundColor Yellow
+                }
+                if (-not $needRec) { if ($pdfState -eq 'done') { $done++ }; continue }
+            }
+            $needPdf = $pdfState -eq 'print'
             $steps = @(Invoke-Js "JSON.stringify(__DICourse.steps())" | ConvertFrom-Json)
             $rec = [ordered]@{ section = 'course'; course = $Job.Course; num = $n; total = $total; slug = $slug; href = $l.href
                 url = "$Site$($l.href)"; title = $l.title; capturedAt = (Get-Date).ToString('o') }
@@ -174,11 +222,9 @@ function Export-Course($Job) {
                 Start-Sleep -Milliseconds 800
                 Invoke-Js '__DICourse.prepPrint(false)' | Out-Null
                 Start-Sleep -Milliseconds 500
-                $safe = (($rec.title -replace '[<>:"/\\|?*\x00-\x1f]', ' -') -replace '\s+', ' ').Trim()
-                if ($safe.Length -gt 120) { $safe = $safe.Substring(0, 120).Trim() }
-                if (-not $safe) { $safe = 'lesson' }
-                $pdf = Join-Path $out "$num - $safe.pdf"
+                $pdf = Join-Path $out "$num - $(Get-SafeTitle $rec.title).pdf"
                 $kb = [Math]::Round((Save-LessonPdf $pdf) / 1KB)
+                $pdfMap[$slug] = Split-Path $pdf -Leaf; & $savePdfMap
                 $note += "PDF ${kb} KB" + $(if ($steps) { " ($($steps.Count) steps)" } else { '' })
             }
             if ($wantMd) {
@@ -186,7 +232,7 @@ function Export-Course($Job) {
                 & $Python -I $Converter --lesson $recPath --out $out | Out-Null
                 $note += 'Markdown'
             }
-            $done++
+            if ($conflict) { $note += 'no PDF (CONFLICT)' } else { $done++ }
             Write-Host ("  {0} saved    {1}  [{2}]" -f $num, $rec.title, ($note -join ', '))
         } catch {
             $problems += "$n (ERROR)"
@@ -196,6 +242,7 @@ function Export-Course($Job) {
     }
     if ($wantMd) { Update-CourseMarkdown $Job $store }
     if ($problems) { Write-Host "  Not saved: $($problems -join ', '). Run again to retry them." -ForegroundColor Yellow }
+    if ($problems -match 'CONFLICT') { Write-Host "  CONFLICT: the course's lesson order no longer matches the PDFs in $out. Move those PDFs away (or delete them) to print the course afresh." -ForegroundColor Yellow }
     $st = if ($script:stopAll) { 'stopped - run again to resume' } elseif ($problems) { 'some not saved - run again to retry' } else { 'complete' }
     [pscustomobject]@{ List = $label; Questions = $total; Saved = $done; Failed = $total - $done; Status = $st }
 }

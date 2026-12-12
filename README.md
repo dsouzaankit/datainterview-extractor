@@ -142,12 +142,13 @@ Courses are saved lesson by lesson, in the same Chromium window and sign-in as e
 ```
 
 - The roadmaps, their courses and the folder names are listed in `roadmaps.psd1`; edit it when a roadmap changes.
-- Lessons are numbered in the order of the lesson sidebar. A lesson is skipped when what you asked for already exists: a PDF with its number (`NN - *.pdf`, whatever the title) and/or its saved record. So existing PDFs are not printed again.
+- Lessons are numbered in the order of the lesson sidebar. In courses whose sidebar groups lessons into sections (Product SQL: YouTube, Instagram, OpenAI), the section lessons come first, so they keep the numbers of PDFs made before, and the loose pages (Product SQL's hands-on exercises) are numbered after them.
+- A lesson is skipped when what you asked for already exists: its PDF and/or its saved record. A PDF counts only if both its number and its title match the lesson: the sidebar title, or else the heading of the lesson page, which is then opened to check. Matches are noted in `extraction_script\data\course_<course>\_meta_pdfs.json`, so later runs skip them without opening the page.
 - **PDF**: answers behind "Reveal" / "Show answer" buttons are opened first, lazily loaded blocks are scrolled into view, the site's header and sidebar are hidden, long code lines wrap, and wide tables are shrunk to the page (A4). Guided lessons (SQL, Polars, Spark), which show one step at a time, get every step in one PDF.
 - **Markdown**: the lesson's text, with code blocks and math converted as described above. A guided lesson gets a `## Step N` section per step, plus its lesson notes. Each lesson is saved as a record in `extraction_script\data\course_<course>\`, so `-Rebuild` can write the Markdown again (PDF-only exports keep no records).
 - A short lesson (a few bullets and a diagram) counts as loaded once its text stops changing for 3 seconds.
 - Lessons that show the paywall are reported as GATED; after three in a row the course stops, so you can check the sign-in.
-- Lesson numbers come from the site's current order. If lessons are inserted into a course later, the numbers after them shift, and an existing PDF can be taken for a different lesson; delete that course's PDFs to print it afresh.
+- If a PDF has a lesson's number but another lesson's title (the course's order changed since it was printed), it is left alone and reported as CONFLICT, with no new PDF for that lesson. Move that course's PDFs elsewhere to print it afresh.
 
 ## Resuming
 
