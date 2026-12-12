@@ -3,14 +3,14 @@
 
   Asks, in order (Enter on each keeps the saved choice):
     1. Sections      Questions (/questions), Coding (/coding), Coding playlists (/coding/playlist/...),
-                     Roadmap courses (/courses/...)
+                     Roadmap courses (/courses/...), Roadmap outlines (/roadmaps: Markdown + PDF, no further questions)
     2. Roles         e.g. Data Engineer               (only for Questions / Coding)
     3. Difficulties  Easy / Medium / Hard / All       (only for Questions / Coding)
     4. Playlists     (only when Playlists is picked) known playlists; tick "Other" to type more slugs or addresses
     5. Languages     (only for Coding / Playlists) one for coding problems, one for database problems
     6. Courses       (only when Courses is picked) roadmaps, then their courses, then PDF / Markdown / both
     7. Output root   Questions go to <root>\Questions\..., Coding and playlists to <root>\Coding\...,
-                     courses to <root>\Roadmaps\<roadmap>\<course>\...
+                     courses to <root>\Roadmaps\<roadmap>\<course>\..., outlines to <root>\Roadmaps\<roadmap>\_roadmap.*
 
   Checklists: arrow keys move, Space ticks, A ticks all/none, Enter confirms.
   Single choices: arrow keys move, Enter picks.
@@ -39,6 +39,7 @@ $Sections = [ordered]@{
     'coding'    = 'Coding     (problems: description, database, starter code, solution)'
     'playlists' = 'Playlists  (Coding playlists, e.g. Data Engineering, FAANG SQL 50)'
     'courses'   = 'Courses    (Roadmap courses: every lesson as PDF and/or Markdown)'
+    'outlines'  = 'Outlines   (Roadmap outlines: each of your roadmaps on My roadmaps, as Markdown + PDF)'
 }
 # Roadmap courses (shared with run.ps1)
 $Catalog = @((Import-PowerShellDataFile (Join-Path $PSScriptRoot 'roadmaps.psd1')).Roadmaps)
@@ -313,7 +314,7 @@ while ($true) {
 
     Clear-Screen
     Write-Host 'Output root folder?' -ForegroundColor Cyan
-    Write-Host "Questions go to <root>\Questions\<options>\<run>\..., Coding and playlists to <root>\Coding\<options>\<run>\..., courses to <root>\Roadmaps\<roadmap>\<course>\" -ForegroundColor DarkGray
+    Write-Host "Questions go to <root>\Questions\<options>\<run>\..., Coding and playlists to <root>\Coding\<options>\<run>\..., courses to <root>\Roadmaps\<roadmap>\<course>\, outlines to <root>\Roadmaps\<roadmap>\_roadmap.md / .pdf" -ForegroundColor DarkGray
     Write-Host "Enter keeps: $savedOut" -ForegroundColor DarkGray
     while ($true) {
         $ans = Read-Host 'Folder'
@@ -341,7 +342,7 @@ while ($true) {
 
     Clear-Screen
     Write-Host 'Will extract:' -ForegroundColor Cyan
-    foreach ($s in @($config.Sections | Where-Object { $_ -notin 'playlists', 'courses' })) {
+    foreach ($s in @($config.Sections | Where-Object { $_ -notin 'playlists', 'courses', 'outlines' })) {
         foreach ($r in $config.Roles) {
             foreach ($d in $config.Difficulties) { Write-Host ("  - {0}: {1} / {2}" -f (Get-Culture).TextInfo.ToTitleCase($s), $Roles[$r], $Difficulties[$d]) }
         }
@@ -360,6 +361,7 @@ while ($true) {
         }
         Write-Host ("  Courses saved as: {0}" -f $CourseFormats[$config.CourseFormat])
     }
+    if ($config.Sections -contains 'outlines') { Write-Host '  - Roadmap outlines: every roadmap on My roadmaps (Markdown + PDF)' }
     Write-Host "into: $($config.OutRoot)"
     Write-Host ""
 

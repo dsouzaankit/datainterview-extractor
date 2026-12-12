@@ -4,7 +4,7 @@
   What it can remove (you pick; nothing else is touched):
     1  Markdown output   every run folder, run index and all_runs.md under <root>\Questions and <root>\Coding,
                          older-layout run folders too, and list folders left empty; course lesson Markdown and
-                         _index.md under <root>\Roadmaps (course PDFs are kept). Only what these tools wrote:
+                         _index.md, and roadmap outlines' _roadmap.md, under <root>\Roadmaps (PDFs are kept). Only what these tools wrote:
                          a folder holding anything else is left alone, and so are your own folders (e.g. ign).
     2  Saved records     extraction_script\data: what run.ps1 resumes from and -Rebuild writes Markdown from.
                          After this, every list is extracted from the start again.
@@ -72,7 +72,7 @@ $OutRoot = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($Out
 
 # ---------------------------------------------------------------- which parts
 $parts = [ordered]@{
-    Markdown       = "Markdown output under $OutRoot\Questions, \Coding and \Roadmaps (course PDFs are kept)"
+    Markdown       = "Markdown output under $OutRoot\Questions, \Coding and \Roadmaps (course and outline PDFs are kept)"
     Records        = "Saved records in $DataDir (lists are extracted from the start again)"
     Settings       = 'Settings: config.json (picker choices) and cleanup.json'
     Temp           = "Temp files: datainterview_*.json in $([IO.Path]::GetTempPath().TrimEnd('\'))"
@@ -158,12 +158,16 @@ if ($chosen -contains 'Markdown') {
             if ($f.Directory.Parent.Parent.FullName -ne $rbase) { continue }        # only <roadmap>\<course>\*.md
             if (($f.Name -eq '_index.md' -or $f.Name -match '^\d+ - .+\.md$') -and (Test-Ours $f.FullName)) { Add-Item 'Markdown' $f.FullName }
         }
+        # roadmap outlines: <root>\Roadmaps\<roadmap>\_roadmap.md (outlines.ps1)
+        foreach ($f in Get-ChildItem $rbase -Recurse -File -Filter '_roadmap.md' -Force -ErrorAction SilentlyContinue) {
+            if ($f.Directory.Parent.FullName -eq $rbase -and (Select-String -LiteralPath $f.FullName -SimpleMatch 'outlines.ps1 -->' -Quiet)) { Add-Item 'Markdown' $f.FullName }
+        }
     }
 }
 if ($chosen -contains 'Records' -and (Test-Path $DataDir)) {
     foreach ($x in Get-ChildItem $DataDir -Force) {
         $ours = if ($x.PSIsContainer) {
-            -not (Get-ChildItem $x.FullName -File -Force | Where-Object { $_.Name -notmatch '^(q_|err_).+\.json$|^_meta(_pdfs)?\.json$' })
+            -not (Get-ChildItem $x.FullName -File -Force | Where-Object { $_.Name -notmatch '^(q_|err_).+\.json$|^_meta(_pdfs)?\.json$|^outlines\.json$' })
         } else { $x.Name -match '^datainterview_.+\.json$' }
         if ($ours) { Add-Item 'Records' $x.FullName } else { $skipped.Add([pscustomobject]@{ Path = $x.FullName; Reason = 'not a saved-records file or folder' }) }
     }

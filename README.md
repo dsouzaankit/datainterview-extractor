@@ -1,6 +1,6 @@
 # DataInterview extractor
 
-Saves DataInterview **Questions** (`/questions`), **Coding** problems (`/coding`) and **Coding playlists** (`/coding/playlist/...`) as Markdown, one file per item, and **Roadmap courses** (`/courses/...`) lesson by lesson as PDF and/or Markdown. It uses your own signed-in account in a separate Chromium window.
+Saves DataInterview **Questions** (`/questions`), **Coding** problems (`/coding`) and **Coding playlists** (`/coding/playlist/...`) as Markdown, one file per item, **Roadmap courses** (`/courses/...`) lesson by lesson as PDF and/or Markdown, and **Roadmap outlines** (`/roadmaps`, each of your roadmaps' topics and steps) as Markdown and PDF. It uses your own signed-in account in a separate Chromium window.
 
 Put the scripts in a folder named `extraction_script` (for example `<media>\extraction_script\`). Output goes beside it, into `Questions\`, `Coding\` and `Roadmaps\` in the same parent folder (`<media>`).
 
@@ -26,7 +26,7 @@ pwsh -File .\run.ps1
 ```
 
 1. The picker asks for the following. Enter on any step keeps the saved choice.
-   - **Sections**: any of Questions, Coding, Playlists, Courses
+   - **Sections**: any of Questions, Coding, Playlists, Courses, Outlines (Outlines asks nothing more)
    - **Roles**: one or more, e.g. Data Engineer (only for Questions and Coding)
    - **Difficulties**: Easy, Medium, Hard, or All, one combined list (only for Questions and Coding)
    - **Playlists**, only if Playlists is ticked: a checklist of the playlists linked from the Coding page (Data Engineering, FAANG SQL 50, DSA 150, MLE Coding 75, Meta SQL, Pandas Pro, Stats Superhero, ML Ninja, Learn Python in 14 Days, Learn NumPy in 14 Days, Learn SQL in 21 Days), and an **Other** item: tick it to type more playlists as slugs or addresses (e.g. `https://www.datainterview.com/coding/playlist/data-engineering`). Playlists you type are remembered and appear next time as ticked items marked "(typed earlier)".
@@ -194,13 +194,29 @@ Right-click **`cleanup.ps1`** > **Run with PowerShell**, or run `pwsh -File .\cl
 - The saved records in `extraction_script\data` are never touched, so resuming still works.
 - Options: `-Keep N`, `-WhatIf` (preview only), `-Yes` (no confirmation), `-Permanent` (delete instead of the Recycle Bin; cannot be undone), `-OutRoot <folder>`.
 
+## Roadmap outlines
+
+**Outlines** saves the top-level page of each roadmap on your account (`/roadmaps`, "My roadmaps"), in the same Chromium window and sign-in:
+
+```
+<root>\Roadmaps\<Title> . <level · goal · length>\_roadmap.md
+<root>\Roadmaps\<Title> . <level · goal · length>\_roadmap.pdf
+```
+
+- One folder per roadmap, named like the course folders (e.g. `Data Engineer . Senior+ · Interview prep · 6 months`), so a roadmap's outline sits beside its courses. Two roadmaps with the same title but another length (2 weeks, 6 months) get separate folders.
+- Each outline has the roadmap's summary (estimated pace, progress, next step), a table of its topics, and for each topic its **Learn** and **Practice** steps in order, with each step's label (e.g. "Coding question · hard", "Hands on practice") and a link to the full course.
+- **Markdown** links each step to your saved copy where there is one: a course lesson's Markdown (and its PDF beside it), found by lesson number from the course's saved records or else by title; a coding problem's newest saved Markdown under `Coding`. Other steps link to the site. Run Courses first if you want the lesson links; Outlines runs after Courses in the same run.
+- **PDF** is the same outline printed by the browser (A4); its links go to the site.
+- The capture only opens roadmaps, topics and tabs; it changes nothing on your account. Three roadmaps take about half a minute.
+- Every run reads the outlines afresh and writes both files again. The capture is kept in `extraction_script\data\roadmap_outlines\outlines.json`, so `-Rebuild` writes the Markdown again without the site (the PDFs are left as they are).
+
 ## Full cleanup
 
 Right-click **`cleanup_all.ps1`** > **Run with PowerShell**, or run `pwsh -File .\cleanup_all.ps1`. It lists what it can remove; **press Enter for the full cleanup** (parts 1-4), or type numbers such as `1,4`, or `Q` to quit:
 
 | # | Part | What it removes |
 |---|---|---|
-| 1 | Markdown output | Every run folder, run index (`<run>.md`) and `all_runs.md` under `Questions` and `Coding`, older-layout run folders too, and list folders left empty; course lesson Markdown and `_index.md` under `Roadmaps` (course PDFs are kept). Saved records are kept, so `run.ps1 -Rebuild` can write it all again in seconds. |
+| 1 | Markdown output | Every run folder, run index (`<run>.md`) and `all_runs.md` under `Questions` and `Coding`, older-layout run folders too, and list folders left empty; course lesson Markdown and `_index.md`, and roadmap outlines' `_roadmap.md`, under `Roadmaps` (course and outline PDFs are kept). Saved records are kept, so `run.ps1 -Rebuild` can write it all again in seconds. |
 | 2 | Saved records | `extraction_script\data`: the captured items themselves. After this, every list is extracted from the start again (about 10 seconds per item). |
 | 3 | Settings | `config.json` (picker choices and saved sign-in) and `cleanup.json` |
 | 4 | Temp files | `datainterview_*.json` the runner leaves in `%TEMP%` |
@@ -220,6 +236,8 @@ Right-click **`cleanup_all.ps1`** > **Run with PowerShell**, or run `pwsh -File 
 | `run.ps1` | Starts Chromium, checks sign-in, runs the extractor, saves each item, writes the Markdown |
 | `courses.ps1` | Roadmap courses: saves each lesson as PDF and/or Markdown (loaded by `run.ps1`) |
 | `course_page.js` | Runs in each lesson page: finds lessons and steps, reveals answers, prepares the page for printing |
+| `outlines.ps1` | Roadmap outlines: each of your roadmaps as `_roadmap.md` and `_roadmap.pdf` (loaded by `run.ps1`) |
+| `roadmap_page.js` | Runs in the `/roadmaps` page: opens each roadmap, topic and tab and reads the steps |
 | `roadmaps.psd1` | The roadmaps, their courses and output folder names |
 | `config.ps1` | Interactive picker, saves `config.json` |
 | `login.ps1` | Saved sign-in: run it to save your login (`-Clear` removes it), and signing in again when a session ends (loaded by `run.ps1`) |
