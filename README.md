@@ -170,7 +170,7 @@ Items saved by an older version of the extractor lack the sections added since (
 
 If the browser loses the page, the script reinjects itself, up to 5 times. If the content becomes locked, it checks sign-in again.
 
-An item counts as locked when the site shows its note that the full question, hints and solution are part of Premium, which happens when the session has ended or the account has no access. The run then stops the list at once, signs in again (with the saved sign-in, or by waiting for you in the window), and carries on; locked items are retried. If items are still locked after signing in three times, that list stops, and the run moves on to the next one.
+An item counts as locked when the site shows its note that the full question, hints and solution are part of Premium, which happens when the session has ended or the account has no access. The site briefly shows that note on every page while it checks the account, so the extractor waits up to 15 seconds for it to go before calling an item locked. The run then stops the list at once, signs in again (with the saved sign-in, or by waiting for you in the window), and carries on; locked items are retried. If items are still locked after signing in three times, that list stops, and the run moves on to the next one.
 
 ### Saved sign-in
 

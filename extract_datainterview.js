@@ -120,6 +120,16 @@
   } catch (_) {}
 
   const activePanel = () => document.querySelector('[role=tabpanel][data-state=active]');
+  // The page first renders a Premium teaser for everyone and swaps in the full content once the
+  // account check loads (about 0.5-1.5 s, longer when the site is slow). Only call it locked if
+  // the teaser is still there after waiting.
+  const TEASER_RE = /part of Premium/i;
+  async function stillLocked(timeout = 15000) {
+    const p0 = activePanel();
+    if (!(p0 && TEASER_RE.test(p0.innerText))) return false;
+    const gone = await waitFor(() => { const p = activePanel(); return p && !TEASER_RE.test(p.innerText) ? p : null; }, timeout, 250);
+    return !gone;
+  }
   function clickTab(name) {
     const t = [...document.querySelectorAll('[role=tab]')].find((x) => x.innerText.trim() === name);
     if (!t) return false;
@@ -286,7 +296,7 @@
     clickTabId('question');
 
     // full question rendered (h1 matches this question and the premium gate is gone)
-    const qp = await waitFor(() => {
+    let qp = await waitFor(() => {
       const p = activePanel();
       const h1 = p && p.querySelector('h1');
       if (!h1 || !h1.textContent.trim().startsWith(item.num + '.')) return null;
@@ -302,13 +312,19 @@
     const rec = { ...item, url: location.origin + item.href, extractedAt: new Date().toISOString() };
     if (!qp) {
       const p = activePanel();
-      rec.locked = !!(p && /part of Premium/i.test(p.innerText));
+      rec.locked = !!(p && TEASER_RE.test(p.innerText));
       rec.error = rec.locked ? 'premium-locked (not signed in / no access?)' : 'question did not render';
       return rec;
     }
-    if (/part of Premium/i.test(qp.innerText)) {           // only a teaser renders: signed out, or no access
+    if (await stillLocked()) {                              // only a teaser renders: signed out, or no access
       rec.locked = true; rec.error = 'premium-locked (not signed in / no access?)'; return rec;
     }
+    qp = activePanel();
+    await waitStable(() => {
+      const p = activePanel();
+      const parts = [...p.querySelectorAll('.markdown-prose')].map((e) => e.innerHTML);
+      return parts.length && parts.every((x) => x.length) ? parts.join('\u0000') : null;
+    }, 8000);
 
     const h1 = qp.querySelector('h1');
     rec.heading = h1.textContent.trim();
@@ -521,15 +537,16 @@
     if (want && rec.library !== want) rec.libraryNote = `${want} not available; saved ${rec.library}`;
     if (!qp) {
       const p = activePanel();
-      rec.locked = !!(p && /part of Premium|premium/i.test(p.innerText));
+      rec.locked = !!(p && TEASER_RE.test(p.innerText));
       rec.error = rec.locked ? 'premium-locked (not signed in / no access?)' : 'problem did not render';
       return rec;
     }
 
-    qp = activePanel();
-    if (/part of Premium/i.test(qp.innerText)) {           // only a teaser renders: signed out, or no access
+    if (await stillLocked()) {                              // only a teaser renders: signed out, or no access
       rec.locked = true; rec.error = 'premium-locked (not signed in / no access?)'; return rec;
     }
+    await waitStable(() => { const st = statementOf(activePanel()); return st ? st.innerHTML : null; }, 8000);
+    qp = activePanel();
     const h1 = qp.querySelector('h1');
     rec.heading = h1.textContent.trim();
     const chips = h1.nextElementSibling;
