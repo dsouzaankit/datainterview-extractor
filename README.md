@@ -172,12 +172,12 @@ An item counts as locked when the site shows its note that the full question, hi
 
 ### Saved sign-in
 
-`pwsh -File run.ps1 -SetLogin` asks for your datainterview.com email and password and saves them in `config.json` under `Login`. From then on, whenever the run finds itself signed out, at the start or partway through, it fills in the login form itself.
+`.\login.ps1` (or `pwsh -File run.ps1 -SetLogin`) asks for your datainterview.com email and password and saves them in `config.json` under `Login`. From then on, whenever the run finds itself signed out, at the start or partway through, it fills in the login form itself.
 
 - The password is encrypted with Windows DPAPI, so only your Windows account on this PC can read it. A copy of `config.json` on another PC or account can't be decrypted; run `-SetLogin` there.
 - `config.json` is not committed to git (`.gitignore`). The picker keeps the saved sign-in when it saves your choices. Full cleanup's Settings part deletes `config.json`, sign-in included.
 - Only email and password accounts work. With Google or GitHub sign-in, a CAPTCHA, or a code check, or after two failed attempts in a run, the run waits for you to sign in in the window, as before.
-- `-ClearLogin` removes it.
+- `.\login.ps1 -Clear` (or `run.ps1 -ClearLogin`) removes it.
 
 ## Cleaning up old runs
 
@@ -220,7 +220,7 @@ Right-click **`cleanup_all.ps1`** > **Run with PowerShell**, or run `pwsh -File 
 | `course_page.js` | Runs in each lesson page: finds lessons and steps, reveals answers, prepares the page for printing |
 | `roadmaps.psd1` | The roadmaps, their courses and output folder names |
 | `config.ps1` | Interactive picker, saves `config.json` |
-| `login.ps1` | Saved sign-in: `-SetLogin` / `-ClearLogin`, and signing in again when a session ends (loaded by `run.ps1`) |
+| `login.ps1` | Saved sign-in: run it to save your login (`-Clear` removes it), and signing in again when a session ends (loaded by `run.ps1`) |
 | `extract_datainterview.js` | Runs in the page and captures each item. Can also be pasted into the browser Console on a list page |
 | `build_markdown.py` | Converts captured JSON to Markdown. `python build_markdown.py <json> --out <folder>`; also `--index-only`, `--one <record> --name <list>`, `--force` |
 

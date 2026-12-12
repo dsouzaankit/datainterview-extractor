@@ -2,8 +2,9 @@
   login.ps1 - saved sign-in for datainterview.com (email and password accounts only).
   Dot-sourced by run.ps1 (uses its browser connection: Invoke-Cdp, Invoke-Js; and $Here, $Site).
 
-  run.ps1 -SetLogin     asks for the email and password and saves them in config.json under "Login".
-  run.ps1 -ClearLogin   removes them.
+  .\login.ps1  (or run.ps1 -SetLogin)          asks for the email and password and saves them in config.json
+                                                 under "Login".
+  .\login.ps1 -Clear  (or run.ps1 -ClearLogin)  removes them.
 
   The password is encrypted with Windows DPAPI (ConvertFrom-SecureString): only your Windows account on
   this PC can decrypt it, so a copy of config.json elsewhere (a synced drive, a backup) does not reveal it.
@@ -12,7 +13,9 @@
   Accounts that sign in with Google or GitHub cannot be signed in automatically; nor can a sign-in that
   asks for a CAPTCHA or a code: then run.ps1 waits for you to sign in in the window, as before.
 #>
+param([switch]$Clear)
 
+if (-not $Here) { $Here = $PSScriptRoot }      # run on its own rather than loaded by run.ps1
 $LoginConfigPath = Join-Path $Here 'config.json'
 $script:AutoLoginFails = 0
 
@@ -97,3 +100,6 @@ function Invoke-AutoLogin {
     Write-Host '  Automatic sign-in did not work (wrong email or password, a CAPTCHA or code check, or a Google/GitHub account).' -ForegroundColor Yellow
     $false
 }
+
+# run on its own (not dot-sourced by run.ps1): save or remove the sign-in
+if ($MyInvocation.InvocationName -ne '.') { if ($Clear) { Clear-SavedLogin } else { Set-SavedLogin } }
