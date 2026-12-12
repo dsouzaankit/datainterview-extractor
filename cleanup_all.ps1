@@ -3,7 +3,8 @@
 
   What it can remove (you pick; nothing else is touched):
     1  Markdown output   every run folder, run index and all_runs.md under <root>\Questions and <root>\Coding,
-                         older-layout run folders too, and list folders left empty. Only what these tools wrote:
+                         older-layout run folders too, and list folders left empty; course lesson Markdown and
+                         _index.md under <root>\Roadmaps (course PDFs are kept). Only what these tools wrote:
                          a folder holding anything else is left alone, and so are your own folders (e.g. ign).
     2  Saved records     extraction_script\data: what run.ps1 resumes from and -Rebuild writes Markdown from.
                          After this, every list is extracted from the start again.
@@ -71,7 +72,7 @@ $OutRoot = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($Out
 
 # ---------------------------------------------------------------- which parts
 $parts = [ordered]@{
-    Markdown       = "Markdown output under $OutRoot\Questions and \Coding"
+    Markdown       = "Markdown output under $OutRoot\Questions, \Coding and \Roadmaps (course PDFs are kept)"
     Records        = "Saved records in $DataDir (lists are extracted from the start again)"
     Settings       = 'Settings: config.json (picker choices) and cleanup.json'
     Temp           = "Temp files: datainterview_*.json in $([IO.Path]::GetTempPath().TrimEnd('\'))"
@@ -149,6 +150,16 @@ if ($chosen -contains 'Markdown') {
         }
     }
 }
+if ($chosen -contains 'Markdown') {
+    # course lessons: <root>\Roadmaps\<roadmap>\<course>\NN - Title.md and _index.md, when these tools wrote them
+    $rbase = Join-Path $OutRoot 'Roadmaps'
+    if (Test-Path $rbase) {
+        foreach ($f in Get-ChildItem $rbase -Recurse -File -Filter '*.md' -Force -ErrorAction SilentlyContinue) {
+            if ($f.Directory.Parent.Parent.FullName -ne $rbase) { continue }        # only <roadmap>\<course>\*.md
+            if (($f.Name -eq '_index.md' -or $f.Name -match '^\d+ - .+\.md$') -and (Test-Ours $f.FullName)) { Add-Item 'Markdown' $f.FullName }
+        }
+    }
+}
 if ($chosen -contains 'Records' -and (Test-Path $DataDir)) {
     foreach ($x in Get-ChildItem $DataDir -Force) {
         $ours = if ($x.PSIsContainer) {
@@ -189,7 +200,7 @@ Write-Host "To be removed:" -ForegroundColor Cyan
 foreach ($part in $chosen) {
     $p = @($rows | Where-Object Part -eq $part)
     if (-not $p) { Write-Host ("  {0}: nothing found" -f $part); continue }
-    Write-Host ("  {0}: {1} item(s), {2} files, {3} MB" -f $part, $p.Count, ($p | Measure-Object Files -Sum).Sum, ($p | Measure-Object MB -Sum).Sum)
+    Write-Host ("  {0}: {1} item(s), {2} files, {3} MB" -f $part, $p.Count, ($p | Measure-Object Files -Sum).Sum, [Math]::Round(($p | Measure-Object MB -Sum).Sum, 1))
     foreach ($r in $p | Select-Object -First 12) { Write-Host "      $($r.Path)" }
     if ($p.Count -gt 12) { Write-Host "      ... and $($p.Count - 12) more" }
 }

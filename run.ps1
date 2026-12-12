@@ -1,13 +1,15 @@
 <#
   run.ps1 - one-click DataInterview extraction.
 
-  1. Asks which roles / difficulties to extract (config.ps1).
+  1. Asks what to extract (config.ps1): Questions, Coding, Coding playlists, Roadmap courses.
   2. Opens Chromium with its own profile in %USERPROFILE%\.datainterview-browser.
      The first time, sign in to datainterview.com in that window; it stays signed in afterwards.
   3. Runs extract_datainterview.js in that window for each role x difficulty,
      showing progress here. Every item is saved to disk as it goes, so a stopped run resumes.
   4. Saves extraction_script\data\datainterview_<role>_<difficulty>.json and runs build_markdown.py,
      which writes Questions\<role>_<difficulty>\<topic>\*.md and Questions\<role>_<difficulty>.md.
+     Roadmap courses (courses.ps1) are saved lesson by lesson as PDF and/or Markdown under
+     <root>\Roadmaps\<roadmap>\<course>\.
 
   Start it with: pwsh -File run.ps1  (or right-click run.ps1 > Run with PowerShell).
   -UseSaved skips the questions and reuses config.json.
@@ -91,13 +93,17 @@ $DbLang   = if ($null -ne $cfg.DbLang)   { [string]$cfg.DbLang }   else { 'panda
 $sections = @($cfg.Sections | Where-Object { $_ }); if (-not $sections) { $sections = @('questions') }
 # playlist slug from a slug or a playlist address
 function Get-PlaylistSlug([string]$s) { (($s.Trim() -replace '^.*/playlist/', '') -replace '[/?#].*$', '').ToLower() }
-$jobs = @(foreach ($sec in @($sections | Where-Object { $_ -ne 'playlists' })) { foreach ($r in @($cfg.Roles)) { foreach ($d in @($cfg.Difficulties)) {
+$jobs = @(foreach ($sec in @($sections | Where-Object { $_ -notin 'playlists', 'courses' })) { foreach ($r in @($cfg.Roles)) { foreach ($d in @($cfg.Difficulties)) {
     [pscustomobject]@{ Section = $sec; Role = $r; Difficulty = $d; Playlist = '' } } } })
 if ($sections -contains 'playlists') {
     foreach ($p in @($cfg.Playlists | Where-Object { $_ } | ForEach-Object { Get-PlaylistSlug $_ } | Select-Object -Unique)) {
         $jobs += [pscustomobject]@{ Section = 'coding'; Role = ''; Difficulty = ''; Playlist = $p }
     }
 }
+# Roadmap courses: lesson-by-lesson PDF / Markdown (courses.ps1)
+$CourseFormat = if ($cfg.CourseFormat) { [string]$cfg.CourseFormat } else { 'both' }
+. (Join-Path $Here 'courses.ps1')
+if ($sections -contains 'courses') { $jobs += @(Get-CourseJobs $cfg) }
 if (-not $jobs) { throw 'Nothing selected.' }
 
 # /questions filters roles by slug (data_engineer), /coding by display name (Data Engineer)
@@ -323,7 +329,9 @@ function Confirm-Access([string]$Section, [string]$ListQuery) {
     }
 }
 
-$firstJob = $jobs | Select-Object -First 1
+# access check on a list page; for a courses-only run, any Questions list will do
+$firstJob = $jobs | Where-Object { $_.Section -ne 'courses' } | Select-Object -First 1
+if (-not $firstJob) { $firstJob = [pscustomobject]@{ Section = 'questions'; Role = 'data_engineer'; Difficulty = 'medium'; Playlist = '' } }
 $firstQuery = Get-ListQuery $firstJob
 if (-not $Rebuild) { Confirm-Access $firstJob.Section $firstQuery }
 
@@ -469,6 +477,20 @@ if ($Rebuild) {
     Write-Step "Rebuilding Markdown from saved records (the site is not used)"
     $results = @()
     foreach ($job in $jobs) {
+        if ($job.Section -eq 'courses') {
+            $label = Get-CourseLabel $job
+            $cstore = Get-StoreDir (Get-CourseStoreKey $job)
+            $n = @(Get-ChildItem $cstore -Filter 'q_*.json' -ErrorAction SilentlyContinue).Count
+            if (-not $n) {
+                Write-Host "  $label - no saved lesson records (PDF-only exports keep none)" -ForegroundColor DarkYellow
+                $results += [pscustomobject]@{ List = $label; Saved = 0; Failed = 0; Status = 'nothing saved' }
+                continue
+            }
+            Write-Host "  $label - $n lesson(s) -> $(Get-CourseOut $job)"
+            Update-CourseMarkdown $job $cstore -AllLessons
+            $results += [pscustomobject]@{ List = $label; Saved = $n; Failed = 0; Status = 'rebuilt' }
+            continue
+        }
         $section = $job.Section
         $name = Get-ListName $job
         $optName = Get-OptionName $job
@@ -492,7 +514,8 @@ if ($Rebuild) {
     }
     Write-Step 'Summary'
     $results | Format-Table -AutoSize | Out-String | Write-Host
-    Write-Host "Rebuilt Markdown is in the $RunStamp folders inside each list's folder."
+    Write-Host "Rebuilt Markdown is in the $RunStamp folders inside each list's folder (course lessons: in their course folders)."
+
     Wait-Enter 'Press Enter to close'
     exit 0
 }
@@ -505,6 +528,7 @@ if ($script:canReadKeys) { Write-Host ''; Write-Host 'Tip: press Enter at any ti
 
 foreach ($job in $jobs) {
     if ($stopAll) { break }
+    if ($job.Section -eq 'courses') { $results += Export-Course $job; continue }
     $section = $job.Section
     $name = Get-ListName $job                                         # e.g. data_engineer_medium, playlist_data_engineering
     $optName = Get-OptionName $job                                    # folder named after the chosen options
@@ -642,7 +666,8 @@ foreach ($job in $jobs) {
 
 Write-Step $(if ($stopAll) { 'Stopped' } else { 'Done' })
 $results | Format-Table -AutoSize | Out-String | Write-Host
-Write-Host "Markdown from this run is in the $RunStamp folders inside each list's folder under $OutRoot\Questions and $OutRoot\Coding"
+if ($jobs | Where-Object { $_.Section -ne 'courses' }) { Write-Host "Markdown from this run is in the $RunStamp folders inside each list's folder under $OutRoot\Questions and $OutRoot\Coding" }
+if ($jobs | Where-Object { $_.Section -eq 'courses' }) { Write-Host "Course lessons are in their course folders under $OutRoot\Roadmaps" }
 if ($stopAll -or ($results | Where-Object { $_.Failed -gt 0 })) {
     Write-Host 'Run run.ps1 again to resume: saved questions are skipped, the rest are fetched.' -ForegroundColor Cyan
 }

@@ -1,8 +1,8 @@
 # DataInterview extractor
 
-Saves DataInterview **Questions** (`/questions`), **Coding** problems (`/coding`) and **Coding playlists** (`/coding/playlist/...`) as Markdown, one file per item. It uses your own signed-in account in a separate Chromium window.
+Saves DataInterview **Questions** (`/questions`), **Coding** problems (`/coding`) and **Coding playlists** (`/coding/playlist/...`) as Markdown, one file per item, and **Roadmap courses** (`/courses/...`) lesson by lesson as PDF and/or Markdown. It uses your own signed-in account in a separate Chromium window.
 
-Put the scripts in a folder named `extraction_script` (for example `<media>\extraction_script\`). Output goes beside it, into `Questions\` and `Coding\` in the same parent folder (`<media>`).
+Put the scripts in a folder named `extraction_script` (for example `<media>\extraction_script\`). Output goes beside it, into `Questions\`, `Coding\` and `Roadmaps\` in the same parent folder (`<media>`).
 
 To get them, from inside `<media>`:
 
@@ -26,13 +26,14 @@ pwsh -File .\run.ps1
 ```
 
 1. The picker asks for the following. Enter on any step keeps the saved choice.
-   - **Sections**: any of Questions, Coding, Playlists
+   - **Sections**: any of Questions, Coding, Playlists, Courses
    - **Roles**: one or more, e.g. Data Engineer (only for Questions and Coding)
    - **Difficulties**: Easy, Medium, Hard, or All, one combined list (only for Questions and Coding)
    - **Playlists**, only if Playlists is ticked: a checklist of the playlists linked from the Coding page (Data Engineering, FAANG SQL 50, DSA 150, MLE Coding 75, Meta SQL, Pandas Pro, Stats Superhero, ML Ninja, Learn Python in 14 Days, Learn NumPy in 14 Days, Learn SQL in 21 Days), and an **Other** item: tick it to type more playlists as slugs or addresses (e.g. `https://www.datainterview.com/coding/playlist/data-engineering`). Playlists you type are remembered and appear next time as ticked items marked "(typed earlier)".
    - **Languages**, only if Coding or Playlists is ticked:
      - algorithm and other problems: Python (default), C++, Java, JavaScript, TypeScript, C#, or the site default
      - database (SQL) problems: Pandas (default), PySpark, Polars, MySQL, PostgreSQL, Snowflake, Spark SQL, T-SQL, Oracle, R dplyr, or the site default
+   - **Courses**, only if Courses is ticked: the roadmaps (Data Engineer, AI Engineer), then their courses (all ticked the first time), then how to save lessons: PDF and Markdown (default), PDF only, or Markdown only
    - **Output root**: default the folder that holds `extraction_script` (`<media>`)
 
    Checklists: arrow keys move, Space ticks, A ticks all or none, Enter confirms. The ticked items are listed under the checklist. If you move to an item and press Enter without ticking anything, it asks whether you meant only that item, to add it, or to keep the ticked ones. Single choices: arrow keys and Enter. At the end a summary shows what will run: Enter starts, B goes back to change. Esc cancels.
@@ -130,6 +131,24 @@ Each list gets a folder named after its chosen options. Inside it, each run gets
 - Boxes you tick in a run's index stay ticked when that index is refreshed during the run.
 - Folders this tool creates contain a `.datainterview-extract` marker. If a folder of the same name exists that this tool didn't create, output goes to `<name>.extracted\` beside it, and the index to `<name>.extracted.md`. Existing files are never overwritten.
 
+## Roadmap courses
+
+Courses are saved lesson by lesson, in the same Chromium window and sign-in as everything else:
+
+```
+<root>\Roadmaps\<roadmap folder>\<NN course>\NN - Lesson title.pdf
+<root>\Roadmaps\<roadmap folder>\<NN course>\NN - Lesson title.md
+<root>\Roadmaps\<roadmap folder>\<NN course>\_index.md        every lesson in order, linking its Markdown and PDF
+```
+
+- The roadmaps, their courses and the folder names are listed in `roadmaps.psd1`; edit it when a roadmap changes.
+- Lessons are numbered in the order of the lesson sidebar. A lesson is skipped when what you asked for already exists: a PDF with its number (`NN - *.pdf`, whatever the title) and/or its saved record. So existing PDFs are not printed again.
+- **PDF**: answers behind "Reveal" / "Show answer" buttons are opened first, lazily loaded blocks are scrolled into view, the site's header and sidebar are hidden, long code lines wrap, and wide tables are shrunk to the page (A4). Guided lessons (SQL, Polars, Spark), which show one step at a time, get every step in one PDF.
+- **Markdown**: the lesson's text, with code blocks and math converted as described above. A guided lesson gets a `## Step N` section per step, plus its lesson notes. Each lesson is saved as a record in `extraction_script\data\course_<course>\`, so `-Rebuild` can write the Markdown again (PDF-only exports keep no records).
+- A short lesson (a few bullets and a diagram) counts as loaded once its text stops changing for 3 seconds.
+- Lessons that show the paywall are reported as GATED; after three in a row the course stops, so you can check the sign-in.
+- Lesson numbers come from the site's current order. If lessons are inserted into a course later, the numbers after them shift, and an existing PDF can be taken for a different lesson; delete that course's PDFs to print it afresh.
+
 ## Resuming
 
 Every captured item is saved in `extraction_script\data\<list>\` as `q_<slug>.json`, or as `err_<slug>.json` if it failed. Coding lists use `extraction_script\data\coding_<list>_<coding language>_<database language>\`, playlists `extraction_script\data\coding_playlist_<name>_<languages>\`. Coding records are kept per language pair, so choosing other languages starts a separate extract instead of skipping problems saved in another language. (Stores saved before this split are adopted automatically the first time you run with the languages they were saved in.) A combined `datainterview_*.json` with everything saved so far is written at the end.
@@ -165,7 +184,7 @@ Right-click **`cleanup_all.ps1`** > **Run with PowerShell**, or run `pwsh -File 
 
 | # | Part | What it removes |
 |---|---|---|
-| 1 | Markdown output | Every run folder, run index (`<run>.md`) and `all_runs.md` under `Questions` and `Coding`, older-layout run folders too, and list folders left empty. Saved records are kept, so `run.ps1 -Rebuild` can write it all again in seconds. |
+| 1 | Markdown output | Every run folder, run index (`<run>.md`) and `all_runs.md` under `Questions` and `Coding`, older-layout run folders too, and list folders left empty; course lesson Markdown and `_index.md` under `Roadmaps` (course PDFs are kept). Saved records are kept, so `run.ps1 -Rebuild` can write it all again in seconds. |
 | 2 | Saved records | `extraction_script\data`: the captured items themselves. After this, every list is extracted from the start again (about 10 seconds per item). |
 | 3 | Settings | `config.json` (picker choices) and `cleanup.json` |
 | 4 | Temp files | `datainterview_*.json` the runner leaves in `%TEMP%` |
@@ -183,6 +202,9 @@ Right-click **`cleanup_all.ps1`** > **Run with PowerShell**, or run `pwsh -File 
 | `cleanup.ps1` | Removes old run folders, keeping the newest N runs |
 | `cleanup_all.ps1` | Full cleanup: Markdown output, saved records, settings, temp files and, if chosen, the browser profile |
 | `run.ps1` | Starts Chromium, checks sign-in, runs the extractor, saves each item, writes the Markdown |
+| `courses.ps1` | Roadmap courses: saves each lesson as PDF and/or Markdown (loaded by `run.ps1`) |
+| `course_page.js` | Runs in each lesson page: finds lessons and steps, reveals answers, prepares the page for printing |
+| `roadmaps.psd1` | The roadmaps, their courses and output folder names |
 | `config.ps1` | Interactive picker, saves `config.json` |
 | `extract_datainterview.js` | Runs in the page and captures each item. Can also be pasted into the browser Console on a list page |
 | `build_markdown.py` | Converts captured JSON to Markdown. `python build_markdown.py <json> --out <folder>`; also `--index-only`, `--one <record> --name <list>`, `--force` |

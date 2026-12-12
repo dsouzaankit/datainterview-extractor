@@ -2,17 +2,21 @@
   config.ps1 - pick what to extract from DataInterview.
 
   Asks, in order (Enter on each keeps the saved choice):
-    1. Sections      Questions (/questions), Coding (/coding), Coding playlists (/coding/playlist/...)
+    1. Sections      Questions (/questions), Coding (/coding), Coding playlists (/coding/playlist/...),
+                     Roadmap courses (/courses/...)
     2. Roles         e.g. Data Engineer               (only for Questions / Coding)
     3. Difficulties  Easy / Medium / Hard / All       (only for Questions / Coding)
     4. Playlists     (only when Playlists is picked) known playlists; tick "Other" to type more slugs or addresses
     5. Languages     (only for Coding / Playlists) one for coding problems, one for database problems
-    6. Output root   Questions go to <root>\Questions\..., Coding and playlists to <root>\Coding\...
+    6. Courses       (only when Courses is picked) roadmaps, then their courses, then PDF / Markdown / both
+    7. Output root   Questions go to <root>\Questions\..., Coding and playlists to <root>\Coding\...,
+                     courses to <root>\Roadmaps\<roadmap>\<course>\...
 
   Checklists: arrow keys move, Space ticks, A ticks all/none, Enter confirms.
   Single choices: arrow keys move, Enter picks.
   Choices are saved to config.json. run.ps1 calls this script; it can also be run on its own.
-  Returns an object: Sections, Roles, Difficulties, Playlists (arrays), CodeLang, DbLang (library values, '' = site default), OutRoot.
+  Returns an object: Sections, Roles, Difficulties, Playlists (arrays), CodeLang, DbLang (library values, '' = site default),
+  Roadmaps, Courses ('roadmap/course' values), CourseFormat (both / pdf / markdown), OutRoot.
 #>
 [CmdletBinding()]
 param()
@@ -34,6 +38,14 @@ $Sections = [ordered]@{
     'questions' = 'Questions  (interview questions: question, hints, solution)'
     'coding'    = 'Coding     (problems: description, database, starter code, solution)'
     'playlists' = 'Playlists  (Coding playlists, e.g. Data Engineering, FAANG SQL 50)'
+    'courses'   = 'Courses    (Roadmap courses: every lesson as PDF and/or Markdown)'
+}
+# Roadmap courses (shared with run.ps1)
+$Catalog = @((Import-PowerShellDataFile (Join-Path $PSScriptRoot 'roadmaps.psd1')).Roadmaps)
+$CourseFormats = [ordered]@{
+    'both'     = 'PDF and Markdown'
+    'pdf'      = 'PDF only   (the lesson as it looks on the site)'
+    'markdown' = 'Markdown only'
 }
 # Playlists linked from the Coding page (others can be typed as a slug or address)
 $KnownPlaylists = [ordered]@{
@@ -231,6 +243,9 @@ $savedSections = @(Get-Saved 'Sections' @('questions'))
 $savedRoles    = @(Get-Saved 'Roles' @('data_engineer'))
 $savedDiffs    = @(Get-Saved 'Difficulties' @('medium'))
 $savedLists    = @(Get-Saved 'Playlists' @('data-engineering'))
+$savedRoadmaps = @(Get-Saved 'Roadmaps' @('data-engineer'))
+$savedCourses  = @(Get-Saved 'Courses' @())                # empty = every course of the chosen roadmaps
+$savedFormat   = [string](Get-Saved 'CourseFormat' 'both')
 # '' in config.json means "site default"
 $savedCode = if ($saved -and $null -ne $saved.CodeLang) { [string]$saved.CodeLang } else { 'python' }
 $savedDb   = if ($saved -and $null -ne $saved.DbLang)   { [string]$saved.DbLang }   else { 'pandas' }
@@ -276,6 +291,20 @@ while ($true) {
         }
         if (-not $pickedLists) { $pickedSections = @($pickedSections | Where-Object { $_ -ne 'playlists' }) }
     }
+    $pickedRoadmaps = $savedRoadmaps; $pickedCourses = $savedCourses; $courseFormat = $savedFormat
+    if ($pickedSections -contains 'courses') {
+        $rmItems = [ordered]@{}; foreach ($rm in $Catalog) { $rmItems[$rm.Slug] = "$($rm.Title)  ($($rm.Courses.Count) courses)" }
+        $pickedRoadmaps = @(Select-Checklist -Title 'Which roadmaps?' -Items $rmItems -Selected $savedRoadmaps)
+        $cItems = [ordered]@{}
+        foreach ($rm in $Catalog) { if ($pickedRoadmaps -contains $rm.Slug) { foreach ($c in $rm.Courses) { $cItems["$($rm.Slug)/$($c.Slug)"] = "$($rm.Title) · $($c.Folder)" } } }
+        if ($cItems.Count) {
+            $pre = @($savedCourses | Where-Object { $cItems.Contains($_) })
+            if (-not $pre) { $pre = @($cItems.Keys) }                    # first time for these roadmaps: all courses
+            $pickedCourses = @(Select-Checklist -Title 'Which courses?' -Items $cItems -Selected $pre)
+            $courseFormat = Select-One -Title 'Courses: save lessons as?' -Items $CourseFormats -Selected $savedFormat
+        }
+        if (-not $pickedCourses) { $pickedSections = @($pickedSections | Where-Object { $_ -ne 'courses' }) }
+    }
     $codeLang = $savedCode; $dbLang = $savedDb
     if ($pickedSections -contains 'coding' -or $pickedSections -contains 'playlists') {
         $codeLang = Select-One -Title 'Coding: language for algorithm / data-structure / other problems?' -Items $CodeLangs -Selected $savedCode
@@ -284,7 +313,7 @@ while ($true) {
 
     Clear-Screen
     Write-Host 'Output root folder?' -ForegroundColor Cyan
-    Write-Host "Questions go to <root>\Questions\<options>\<run>\..., Coding and playlists to <root>\Coding\<options>\<run>\..." -ForegroundColor DarkGray
+    Write-Host "Questions go to <root>\Questions\<options>\<run>\..., Coding and playlists to <root>\Coding\<options>\<run>\..., courses to <root>\Roadmaps\<roadmap>\<course>\" -ForegroundColor DarkGray
     Write-Host "Enter keeps: $savedOut" -ForegroundColor DarkGray
     while ($true) {
         $ans = Read-Host 'Folder'
@@ -302,13 +331,16 @@ while ($true) {
         Playlists    = @($pickedLists)
         CodeLang     = $(if ($codeLang -eq 'site') { '' } else { $codeLang })
         DbLang       = $(if ($dbLang -eq 'site') { '' } else { $dbLang })
+        Roadmaps     = @($pickedRoadmaps)
+        Courses      = @($pickedCourses)
+        CourseFormat = $courseFormat
         OutRoot      = $outRoot
     }
     $config | ConvertTo-Json | Set-Content -Path $ConfigPath -Encoding UTF8
 
     Clear-Screen
     Write-Host 'Will extract:' -ForegroundColor Cyan
-    foreach ($s in @($config.Sections | Where-Object { $_ -ne 'playlists' })) {
+    foreach ($s in @($config.Sections | Where-Object { $_ -notin 'playlists', 'courses' })) {
         foreach ($r in $config.Roles) {
             foreach ($d in $config.Difficulties) { Write-Host ("  - {0}: {1} / {2}" -f (Get-Culture).TextInfo.ToTitleCase($s), $Roles[$r], $Difficulties[$d]) }
         }
@@ -319,6 +351,14 @@ while ($true) {
     if ($config.Sections -contains 'coding' -or $config.Sections -contains 'playlists') {
         Write-Host ("  Coding languages: {0} for coding problems, {1} for database problems" -f $CodeLangs[$codeLang], $DbLangs[$dbLang])
     }
+    if ($config.Sections -contains 'courses') {
+        foreach ($c in $config.Courses) {
+            $rm = $Catalog | Where-Object { $_.Slug -eq ($c -split '/')[0] }
+            $co = $rm.Courses | Where-Object { $_.Slug -eq ($c -split '/')[1] }
+            Write-Host ("  - Course: {0} · {1}" -f $rm.Title, $co.Folder)
+        }
+        Write-Host ("  Courses saved as: {0}" -f $CourseFormats[$config.CourseFormat])
+    }
     Write-Host "into: $($config.OutRoot)"
     Write-Host ""
 
@@ -328,6 +368,7 @@ while ($true) {
     if ($k.Key -eq 'B') {
         $savedSections = @($config.Sections); $savedRoles = @($config.Roles); $savedDiffs = @($config.Difficulties); $savedLists = @($config.Playlists)
         $savedCode = $codeLang; $savedDb = $dbLang; $savedOut = $config.OutRoot
+        $savedRoadmaps = @($config.Roadmaps); $savedCourses = @($config.Courses); $savedFormat = $config.CourseFormat
         continue
     }
     if ($k.Key -eq 'Escape') { throw 'Cancelled.' }

@@ -22,6 +22,7 @@ import os
 import html
 import json
 import re
+from urllib.parse import quote
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -450,7 +451,18 @@ def main():
     ap.add_argument("--search", action="append", default=[], metavar="DIR",
                     help="with --all-runs: also look for question files under DIR (older-layout folders)")
     ap.add_argument("--relink", metavar="INDEX_MD", help="mark links to files that no longer exist (after cleanup)")
+    ap.add_argument("--lesson", metavar="RECORD_JSON", help="write one Roadmap course lesson's Markdown into --out")
+    ap.add_argument("--course-index", metavar="COMBINED_JSON", help="write a course's _index.md into --out")
+    ap.add_argument("--with-lessons", action="store_true", help="with --course-index: also (re)write every lesson's Markdown")
     args = ap.parse_args()
+    if args.lesson:
+        q = json.loads(Path(args.lesson).read_text(encoding="utf-8"))
+        folder = Path(args.out).name
+        print(write_lesson(q, Path(args.out), course_title_of(folder)))
+        return
+    if args.course_index:
+        print(build_course_index(Path(args.course_index), Path(args.out), args.with_lessons))
+        return
     if args.relink:
         print(f"{relink(Path(args.relink))} link(s) marked as removed in {args.relink}")
         return
@@ -705,6 +717,91 @@ def relink(index: Path) -> int:
              for ln in index.read_text(encoding="utf-8", errors="replace").splitlines()]
     index.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return n
+
+
+# --------------------------------------------------------------------------- Roadmap course lessons
+def safe_name(s: str) -> str:
+    """A lesson title as a file name; the same rule the course PDFs are named with."""
+    s = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " -", s or "")
+    return re.sub(r"\s+", " ", s).strip()[:120].strip() or "lesson"
+
+
+def lesson_name(q: dict) -> str:
+    width = max(2, len(str(q.get("total") or 0)))
+    return f"{int(q['num']):0{width}d} - {safe_name(q.get('title'))}.md"
+
+
+def render_lesson(q: dict, course_title: str = "") -> str:
+    lines = [f"# {q.get('title') or q.get('slug')}", MARKER, ""]
+    head = []
+    if course_title:
+        head.append(f"**Course:** {course_title} · lesson {q.get('num')} of {q.get('total')}")
+    head.append(f"**Source:** {q.get('url', '')}")
+    lines += ["  \n".join(head), ""]
+    if q.get("kind") == "guided":
+        for i, st in enumerate(q.get("steps") or [], 1):
+            lines += [f"## Step {i}: {st.get('label') or ''}".rstrip(": "), "", html_to_md(st.get("html")), ""]
+        if q.get("notes"):
+            lines += ["## Lesson notes", "", html_to_md(q["notes"]), ""]
+    else:
+        lines += [html_to_md(q.get("html")), ""]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).rstrip() + "\n"
+
+
+def course_title_of(folder: str) -> str:
+    return re.sub(r"^\d+\s+", "", folder or "")
+
+
+def write_lesson(q: dict, out: Path, course_title: str = "") -> Path:
+    """Write NN - Title.md; drop an older file of ours with the same number (the title changed)."""
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / lesson_name(q)
+    prefix = lesson_name(q).split(" - ", 1)[0] + " - "
+    for f in out.glob(prefix + "*.md"):
+        if f.name != target.name and is_ours(f.read_text(encoding="utf-8", errors="replace")):
+            f.unlink()
+    text = render_lesson(q, course_title)
+    if not target.exists() or target.read_text(encoding="utf-8", errors="replace") != text:
+        target.unlink(missing_ok=True)          # delete first: network drives can revert in-place overwrites
+        target.write_text(text, encoding="utf-8")
+    return target
+
+
+def build_course_index(json_path: Path, out: Path, with_lessons: bool = False) -> Path:
+    """<out>/_index.md: every lesson of the course in order, linking its Markdown and PDF. Ticks are kept."""
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    title = course_title_of(data.get("courseFolder") or data.get("course") or "")
+    recs = {q["slug"]: q for q in data.get("questions") or []}
+    total = int(data.get("total") or len(recs))
+    width = max(2, len(str(total)))
+    rows = []
+    for n, lesson in enumerate(data.get("lessons") or [], 1):
+        q = recs.get(lesson["slug"])
+        num = f"{n:0{width}d}"
+        site = f"[site](https://www.datainterview.com{lesson.get('href', '')})"
+        if q and with_lessons:
+            write_lesson(q, out, title)
+        md = out / lesson_name(q) if q else None
+        pdf = next(iter(sorted(out.glob(f"{num} - *.pdf"))), None)
+        name = (q or {}).get("title") or lesson.get("title") or lesson["slug"]
+        link = f"[{name}]({quote(md.name)})" if md and md.exists() else name
+        extra = [f"[PDF]({quote(pdf.name)})"] if pdf else []
+        rows.append(f"- [ ] {n}. {link} · " + " · ".join(extra + [site]))
+    lines = [f"# {title} ({total} lessons)", MARKER, "",
+             f"Roadmap: {data.get('roadmapTitle', '')} · Source: https://www.datainterview.com/courses/{data.get('course', '')}  ",
+             f"{len(recs)} of {total} lessons saved as Markdown; "
+             f"{len(list(out.glob('*.pdf')))} PDF(s) in this folder.", ""] + rows
+    target = out / "_index.md"
+    slug_of = lambda ln: (re.search(r"\[site\]\([^)]*/([^/?#)]+)\)", ln) or [None, None])[1]
+    if target.exists():
+        old = target.read_text(encoding="utf-8", errors="replace")
+        if is_ours(old):
+            ticked = {slug_of(ln) for ln in old.splitlines() if re.match(r"^- \[[xX]\] ", ln)} - {None}
+            lines = [ln.replace("- [ ] ", "- [x] ", 1) if ln.startswith("- [ ] ") and slug_of(ln) in ticked else ln for ln in lines]
+    out.mkdir(parents=True, exist_ok=True)
+    target.unlink(missing_ok=True)
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return target
 
 
 if __name__ == "__main__":
