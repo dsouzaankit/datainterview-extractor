@@ -36,6 +36,25 @@ function Get-CourseLabel($Job) { "Roadmaps/$($Job.RoadmapTitle)/$($Job.CourseFol
 
 function Use-CoursePage { Invoke-Js $CoursePageJs | Out-Null }
 
+# The course's lessons in sidebar order. The course page first shows its lesson list, then clears it while it
+# checks the account, then moves on to a lesson (where you left off), whose sidebar has the full list; so wait
+# until the list is there and the same twice in a row, a second apart.
+function Get-CourseLinks([string]$Course, [int]$TimeoutSec = 20) {
+    $t0 = Get-Date; $last = $null; $lastKey = ''
+    while (((Get-Date) - $t0).TotalSeconds -lt $TimeoutSec) {
+        $now = $null
+        try {
+            if (-not (Invoke-Js '!!window.__DICourse')) { Use-CoursePage }
+            $now = @(Invoke-Js "JSON.stringify(__DICourse.links('$Course'))" | ConvertFrom-Json)
+        } catch {}
+        $key = if ($now) { "$(Invoke-Js 'location.pathname')|" + (@($now | ForEach-Object { $_.href }) -join '|') } else { '' }
+        if ($key -and $key -eq $lastKey) { return $now }
+        $last = $now; $lastKey = $key
+        Start-Sleep -Seconds 1
+    }
+    @($last)
+}
+
 # 'ok', 'gated' or 'timeout'. Short lessons (a few bullets and a diagram) never pass the length mark: they count
 # as rendered once their text has stayed the same for 3 seconds.
 function Wait-Lesson([int]$TimeoutSec = $CourseTimeout) {
@@ -128,12 +147,12 @@ function Export-Course($Job) {
     # lesson list: the first lesson's sidebar gives the true course order (the landing page may not)
     Open-Url "$Site/courses/$($Job.Course)"
     Use-CoursePage
-    $lessons = @(Invoke-Js "JSON.stringify(__DICourse.links('$($Job.Course)'))" | ConvertFrom-Json)
+    $lessons = @(Get-CourseLinks $Job.Course | Where-Object { $_ })
     if (-not $lessons) { Write-Host "  No lessons found." -ForegroundColor Red; return [pscustomobject]@{ List = $label; Questions = 0; Saved = 0; Failed = 0; Status = 'no lessons found' } }
     Open-Url "$Site$($lessons[0].href)"
     Use-CoursePage
     $null = Wait-Lesson
-    $again = @(Invoke-Js "JSON.stringify(__DICourse.links('$($Job.Course)'))" | ConvertFrom-Json)
+    $again = @(Get-CourseLinks $Job.Course 10 | Where-Object { $_ })
     if ($again) { $lessons = $again }
     $total = $lessons.Count
     $width = [Math]::Max(2, "$total".Length)
