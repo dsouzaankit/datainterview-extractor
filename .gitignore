@@ -1,0 +1,9 @@
+# saved records: the captured (paid) content - never commit
+data/
+# local settings
+config.json
+cleanup.json
+# Python / editor leftovers
+__pycache__/
+*.pyc
+.vscode/

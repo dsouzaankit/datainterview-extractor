@@ -1,0 +1,649 @@
+<#
+  run.ps1 - one-click DataInterview extraction.
+
+  1. Asks which roles / difficulties to extract (config.ps1).
+  2. Opens Chromium with its own profile in %USERPROFILE%\.datainterview-browser.
+     The first time, sign in to datainterview.com in that window; it stays signed in afterwards.
+  3. Runs extract_datainterview.js in that window for each role x difficulty,
+     showing progress here. Every item is saved to disk as it goes, so a stopped run resumes.
+  4. Saves extraction_script\data\datainterview_<role>_<difficulty>.json and runs build_markdown.py,
+     which writes Questions\<role>_<difficulty>\<topic>\*.md and Questions\<role>_<difficulty>.md.
+
+  Start it with: pwsh -File run.ps1  (or right-click run.ps1 > Run with PowerShell).
+  -UseSaved skips the questions and reuses config.json.
+  -CheckOnly opens the browser, checks sign-in and the question count, and stops (extracts nothing).
+  -Browser <path to chrome.exe> uses a specific Chromium build.
+  -OutDir <folder> output root for this run (overrides the one saved by config.ps1; relative paths are
+     taken from the media folder). Questions go to <root>\Questions\..., Coding to <root>\Coding\...
+     Default: the folder that holds Questions (and Coding).
+  -Refresh re-reads the question lists (to pick up new questions) even for lists already complete.
+  -Rebuild writes the Markdown again from the records saved in extraction_script\data, without the site
+     (no browser): every saved item of each chosen list goes into a new run folder, and all_runs.md is
+     refreshed to point at it.
+
+  Output is incremental: each question's .md is written as soon as it is fetched, and the
+  index <OutDir>\<role>_<difficulty>.md is refreshed every 10 questions and at the end.
+  Resuming: every finished question is saved at once under extraction_script\data\<role>_<difficulty>\.
+  Press Enter during a run to stop after the current question; Ctrl+C or closing the windows
+  also loses nothing but the question in progress. Run again to continue where it stopped.
+#>
+#Requires -Version 7.0
+[CmdletBinding()]
+param(
+    [switch]$UseSaved,
+    [switch]$CheckOnly,
+    [string]$Browser,
+    [string]$OutDir,
+    [switch]$Refresh,
+    [switch]$Rebuild,
+    [int]$Port = 9227
+)
+
+$ErrorActionPreference = 'Stop'
+trap {
+    Write-Host ""
+    Write-Host "ERROR: $_" -ForegroundColor Red
+    Read-Host 'Press Enter to close' | Out-Null
+    exit 1
+}
+$Here        = $PSScriptRoot
+$Extractor   = Join-Path $Here 'extract_datainterview.js'
+$Converter   = Join-Path $Here 'build_markdown.py'
+$DataDir     = Join-Path $Here 'data'
+$ProfileDir  = Join-Path $env:USERPROFILE '.datainterview-browser'   # kept off K: on purpose
+$OutRoot     = Split-Path $Here -Parent       # default output root: the folder holding extraction_script, Questions and Coding
+$Site        = 'https://www.datainterview.com'
+
+function Write-Step($msg) { Write-Host ""; Write-Host "== $msg" -ForegroundColor Cyan }
+function Wait-Enter($msg) { Write-Host ""; Read-Host $msg | Out-Null }
+
+# ======================================================================== config
+if ($CheckOnly) {
+    $cfg = [pscustomobject]@{ Sections = @('questions'); Roles = @('data_engineer'); Difficulties = @('medium') }
+} elseif ($UseSaved -and (Test-Path (Join-Path $Here 'config.json'))) {
+    $cfg = Get-Content (Join-Path $Here 'config.json') -Raw | ConvertFrom-Json
+} else {
+    $cfg = & (Join-Path $Here 'config.ps1') | Select-Object -Last 1
+}
+# ---- output root: -OutDir, else config.json (OutRoot; older configs had OutDir = ...\Questions), else default
+function Resolve-OutDir([string]$Path) {
+    $p = [Environment]::ExpandEnvironmentVariables($Path.Trim().Trim('"'))
+    if ($p -eq '~' -or $p.StartsWith('~\') -or $p.StartsWith('~/')) { $p = $env:USERPROFILE + $p.Substring(1) }
+    if (-not [IO.Path]::IsPathRooted($p)) { $p = Join-Path $OutRoot $p }
+    $full = [IO.Path]::GetFullPath($p)
+    if ($full.Length -gt 3) { $full = $full.TrimEnd('\') }
+    $full
+}
+if ($OutDir)           { $OutRoot = Resolve-OutDir $OutDir }
+elseif ($cfg.OutRoot)  { $OutRoot = Resolve-OutDir ([string]$cfg.OutRoot) }
+elseif ($cfg.OutDir) {
+    $OutRoot = Resolve-OutDir ([string]$cfg.OutDir)
+    if ((Split-Path $OutRoot -Leaf) -ieq 'Questions') { $OutRoot = Split-Path $OutRoot -Parent }
+}
+if (Test-Path $OutRoot -PathType Leaf) { throw "Output folder is a file: $OutRoot" }
+New-Item -ItemType Directory -Force $OutRoot | Out-Null
+Write-Host "Output root: $OutRoot"
+
+# ---- coding languages ('' = each problem's site default)
+$CodeLang = if ($null -ne $cfg.CodeLang) { [string]$cfg.CodeLang } else { 'python' }
+$DbLang   = if ($null -ne $cfg.DbLang)   { [string]$cfg.DbLang }   else { 'pandas' }
+
+$sections = @($cfg.Sections | Where-Object { $_ }); if (-not $sections) { $sections = @('questions') }
+# playlist slug from a slug or a playlist address
+function Get-PlaylistSlug([string]$s) { (($s.Trim() -replace '^.*/playlist/', '') -replace '[/?#].*$', '').ToLower() }
+$jobs = @(foreach ($sec in @($sections | Where-Object { $_ -ne 'playlists' })) { foreach ($r in @($cfg.Roles)) { foreach ($d in @($cfg.Difficulties)) {
+    [pscustomobject]@{ Section = $sec; Role = $r; Difficulty = $d; Playlist = '' } } } })
+if ($sections -contains 'playlists') {
+    foreach ($p in @($cfg.Playlists | Where-Object { $_ } | ForEach-Object { Get-PlaylistSlug $_ } | Select-Object -Unique)) {
+        $jobs += [pscustomobject]@{ Section = 'coding'; Role = ''; Difficulty = ''; Playlist = $p }
+    }
+}
+if (-not $jobs) { throw 'Nothing selected.' }
+
+# /questions filters roles by slug (data_engineer), /coding by display name (Data Engineer)
+function Get-RoleLabel([string]$Slug) {
+    ($Slug -split '_' | ForEach-Object { if ($_ -in 'ai', 'ml', 'bi') { $_.ToUpper() } else { $_.Substring(0, 1).ToUpper() + $_.Substring(1) } }) -join ' '
+}
+function Get-ListQuery($Job) {
+    if ($Job.Playlist) { return 'difficulty=easy' }          # any coding list will do for the access check
+    $role = if ($Job.Section -eq 'coding') { [Uri]::EscapeDataString((Get-RoleLabel $Job.Role)) } else { $Job.Role }
+    $q = "roles=$role"
+    if ($Job.Difficulty -ne 'all') { $q += "&difficulty=$($Job.Difficulty)" }
+    $q
+}
+# Address of a job's list page; a list's name (folder / store), e.g. data_engineer_medium or playlist_data_engineering
+function Get-ListUrl($Job) {
+    if ($Job.Playlist) { return "$Site/coding/playlist/$($Job.Playlist)" }
+    "$Site/$($Job.Section)?$(Get-ListQuery $Job)"
+}
+function Get-ListName($Job) {
+    if ($Job.Playlist) { return 'playlist_' + (($Job.Playlist.ToLower() -replace '[^a-z0-9]+', '_').Trim('_')) }
+    "$($Job.Role)_$($Job.Difficulty)"
+}
+function Get-SectionBase([string]$Section) { Join-Path $OutRoot $(if ($Section -eq 'coding') { 'Coding' } else { 'Questions' }) }
+# Layout: <root>\Questions|Coding\<options>\<run>\...   (<run> = yyyy-MM-dd_HHmmss)
+#   <options>  the list's chosen options joined, e.g. data_engineer_medium, ai_engineer_medium_python_pyspark,
+#              playlist_meta_sql_python_postgres (Coding folders include both languages)
+#   <run>      only the items captured in that run, with its own index <options>\<run>.md; runs of the same
+#              options therefore hold mutually exclusive partial extracts side by side
+$RunStamp = Get-Date -Format 'yyyy-MM-dd_HHmmss'
+function Get-LangTag {
+    $c = if ($CodeLang) { $CodeLang } else { 'sitedefault' }
+    $d = if ($DbLang) { $DbLang } else { 'sitedefault' }
+    "${c}_$d"
+}
+function Get-OptionName($Job) {
+    $n = Get-ListName $Job
+    if ($Job.Section -eq 'coding') { $n += '_' + (Get-LangTag) }
+    $n
+}
+
+# ======================================================================== python
+$Python = $null
+foreach ($c in 'python', 'py') {
+    $cmd = Get-Command $c -ErrorAction SilentlyContinue
+    if ($cmd) { $Python = $cmd.Source; break }
+}
+if (-not $Python) { throw 'Python was not found. Install it from https://www.python.org/ and run again.' }
+
+# ======================================================================== browser
+function Find-Browser {
+    if ($Browser) {
+        if (Test-Path $Browser) { return $Browser }
+        throw "Browser not found: $Browser"
+    }
+    $candidates = @(
+        "$env:LOCALAPPDATA\Chromium\Application\chrome.exe",          # winget install Hibbiki.Chromium
+        "$env:ProgramFiles\Chromium\Application\chrome.exe",
+        "${env:ProgramFiles(x86)}\Chromium\Application\chrome.exe"
+    )
+    foreach ($p in $candidates) { if ($p -and (Test-Path $p)) { return $p } }
+    throw 'Chromium was not found. Install it with:  winget install --id Hibbiki.Chromium --scope user   (or pass -Browser <path>)'
+}
+
+function Test-DebugPort {
+    try { Invoke-RestMethod "http://127.0.0.1:$Port/json/version" -TimeoutSec 2 | Out-Null; return $true } catch { return $false }
+}
+
+if (-not $Rebuild) {
+Write-Step 'Opening the browser'
+if (-not (Test-DebugPort)) {
+    $exe = Find-Browser
+    New-Item -ItemType Directory -Force $ProfileDir | Out-Null
+    Start-Process -FilePath $exe -ArgumentList @(
+        "--remote-debugging-port=$Port",
+        "--user-data-dir=`"$ProfileDir`"",
+        '--no-first-run', '--no-default-browser-check',
+        "$Site/questions"
+    ) | Out-Null
+    $t0 = Get-Date
+    while (-not (Test-DebugPort)) {
+        if (((Get-Date) - $t0).TotalSeconds -gt 30) { throw "The browser did not open its debugging port ($Port)." }
+        Start-Sleep -Milliseconds 500
+    }
+}
+Write-Host "Browser ready (profile: $ProfileDir)"
+}
+
+# ======================================================================== minimal DevTools client
+$script:ws = $null
+$script:msgId = 0
+
+function Connect-Page {
+    $targets = Invoke-RestMethod "http://127.0.0.1:$Port/json/list"
+    $page = $targets | Where-Object { $_.type -eq 'page' -and $_.url -like '*datainterview.com*' } | Select-Object -First 1
+    if (-not $page) { $page = $targets | Where-Object { $_.type -eq 'page' } | Select-Object -First 1 }
+    if (-not $page) { $page = Invoke-RestMethod -Method Put "http://127.0.0.1:$Port/json/new?$Site/questions" }
+    if ($script:ws) { try { $script:ws.Dispose() } catch {} }
+    $script:ws = New-Object System.Net.WebSockets.ClientWebSocket
+    $script:ws.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(20)
+    $script:ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
+}
+
+function Receive-Message {
+    $buffer = New-Object byte[] 1048576
+    $ms = New-Object System.IO.MemoryStream
+    do {
+        $seg = New-Object System.ArraySegment[byte] -ArgumentList (, $buffer)
+        $res = $script:ws.ReceiveAsync($seg, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
+        if ($res.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) { throw 'Browser connection closed.' }
+        $ms.Write($buffer, 0, $res.Count)
+    } while (-not $res.EndOfMessage)
+    [Text.Encoding]::UTF8.GetString($ms.ToArray())
+}
+
+function Invoke-Cdp([string]$Method, [hashtable]$Params = @{}) {
+    $script:msgId++
+    $id = $script:msgId
+    $json = @{ id = $id; method = $Method; params = $Params } | ConvertTo-Json -Depth 10 -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+    $seg = New-Object System.ArraySegment[byte] -ArgumentList (, $bytes)
+    $script:ws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
+    while ($true) {
+        $msg = Receive-Message | ConvertFrom-Json
+        if ($msg.id -eq $id) {
+            if ($msg.error) { throw "DevTools error: $($msg.error.message)" }
+            return $msg.result
+        }
+    }
+}
+
+# Evaluate JS in the page; returns the value (strings / numbers / booleans / JSON-able objects).
+function Invoke-Js([string]$Expression, [switch]$Await) {
+    $r = Invoke-Cdp 'Runtime.evaluate' @{ expression = $Expression; returnByValue = $true; awaitPromise = [bool]$Await }
+    if ($r.exceptionDetails) {
+        $d = $r.exceptionDetails
+        $text = if ($d.exception -and $d.exception.description) { $d.exception.description } else { $d.text }
+        throw "Page script error: $text"
+    }
+    $r.result.value
+}
+
+function Open-Url([string]$Url) {
+    Invoke-Cdp 'Page.navigate' @{ url = $Url } | Out-Null
+    $t0 = Get-Date
+    while ($true) {
+        Start-Sleep -Milliseconds 700
+        try {
+            $ok = Invoke-Js "document.readyState === 'complete' && !!(window.next && window.next.router)"
+            if ($ok) { Start-Sleep -Seconds 2; return }
+        } catch {}
+        if (((Get-Date) - $t0).TotalSeconds -gt 45) { throw "Page did not load: $Url" }
+    }
+}
+
+if (-not $Rebuild) { Connect-Page }
+$extractorSource = Get-Content $Extractor -Raw -Encoding UTF8
+
+# ======================================================================== sign-in / access
+$SignedOutJs = "!!document.querySelector('a[href^=""/signup""], a[href^=""/login""]')"
+
+function Show-Browser { try { Invoke-Cdp 'Page.bringToFront' | Out-Null } catch {} }
+
+# Opens the first question of a list and checks that the full question renders.
+# Returns 'ok', 'signed-out' or 'no-access'.
+function Test-Access([string]$Section, [string]$ListQuery) {
+    Open-Url "$Site/$Section`?$ListQuery&page=1&limit=20"
+    $href = $null
+    for ($i = 0; $i -lt 20 -and -not $href; $i++) {
+        $href = Invoke-Js "(() => { for (const r of document.querySelectorAll('tbody tr')) { if (/Question of the day/i.test(r.innerText)) continue; const a = r.querySelector('a[href*=""/$Section/""]'); if (a) return a.getAttribute('href'); } return ''; })()"
+        if (-not $href) { Start-Sleep -Milliseconds 700 }
+    }
+    if (-not $href) { throw "The list for '$ListQuery' shows no questions." }
+    Open-Url "$Site$href"
+    for ($i = 0; $i -lt 15; $i++) {
+        $stmtSel = if ($Section -eq 'coding') { '.text-fg.leading-relaxed' } else { '.markdown-prose' }
+        $ok = Invoke-Js "(() => { const p = document.querySelector('[role=tabpanel][data-state=active]'); const st = p && p.querySelector('$stmtSel'); return !!(st && st.textContent.trim().length > 0 && !/part of Premium/i.test(p.innerText)); })()"
+        if ($ok) { return 'ok' }
+        Start-Sleep -Seconds 1
+    }
+    if (Invoke-Js $SignedOutJs) { return 'signed-out' }
+    return 'no-access'
+}
+
+# Sends the browser to the login page and waits until the user has signed in there.
+function Invoke-Login {
+    $loginUrl = "$Site/login?redirect=" + [Uri]::EscapeDataString('/questions')
+    Invoke-Cdp 'Page.navigate' @{ url = $loginUrl } | Out-Null
+    Show-Browser
+    Write-Host ''
+    Write-Host 'Sign in to datainterview.com in the Chromium window (opened on the login page).' -ForegroundColor Yellow
+    Write-Host 'This continues by itself once you are signed in. Press Enter to re-check now, Ctrl+C to quit.' -ForegroundColor DarkGray
+    $t0 = Get-Date
+    $canRead = $true; try { $null = [Console]::KeyAvailable } catch { $canRead = $false }
+    while ($true) {
+        Start-Sleep -Seconds 2
+        $done = $false
+        try {
+            # signed in = back on the site, off the login/signup pages, and no "Sign In"/"Log in" links
+            $done = Invoke-Js "location.hostname.endsWith('datainterview.com') && !/^\/(login|signup)/.test(location.pathname) && document.readyState === 'complete' && !($SignedOutJs)"
+        } catch { try { Connect-Page } catch {} }
+        if ($done) { Start-Sleep -Seconds 2; if (-not (Invoke-Js $SignedOutJs)) { break } }
+        if ($canRead -and [Console]::KeyAvailable) {
+            $k = [Console]::ReadKey($true)
+            if ($k.Key -eq 'Enter') { break }
+        }
+        if (((Get-Date) - $t0).TotalMinutes -gt 20) { throw 'Timed out waiting for sign-in (20 min).' }
+    }
+    Write-Host 'Signed in.' -ForegroundColor Green
+}
+
+# Makes sure the browser can see full questions; logs in when needed.
+function Confirm-Access([string]$Section, [string]$ListQuery) {
+    Write-Step 'Checking sign-in and access'
+    for ($round = 1; ; $round++) {
+        $a = Test-Access $Section $ListQuery
+        if ($a -eq 'ok') { Write-Host 'Signed in, full questions visible.' -ForegroundColor Green; return }
+        if ($a -eq 'signed-out') { Invoke-Login; continue }
+        # signed in, but the content is still locked
+        Write-Host 'Signed in, but full questions are still locked - this account may not have Premium access.' -ForegroundColor Yellow
+        if ($round -ge 3) { throw 'No access to full questions with this account.' }
+        Show-Browser
+        Wait-Enter 'Sign in with an account that has access (or check the browser), then press Enter to re-check'
+    }
+}
+
+$firstJob = $jobs | Select-Object -First 1
+$firstQuery = Get-ListQuery $firstJob
+if (-not $Rebuild) { Confirm-Access $firstJob.Section $firstQuery }
+
+if ($CheckOnly -and -not $Rebuild) {
+    Open-Url "$Site/$($firstJob.Section)`?$firstQuery"
+    Start-Sleep -Seconds 3
+    $count = Invoke-Js "(document.body.innerText.match(/(\d+) results/) || [])[1] || '?'"
+    Write-Host ("Connected. {0} {1}/{2} list shows {3} items. Output root: {4}" -f $firstJob.Section, $firstJob.Role, $firstJob.Difficulty, $count, $OutRoot) -ForegroundColor Green
+    exit 0
+}
+
+# ======================================================================== resumable storage
+# Every finished question is written at once to extraction_script\data\<name>\q_<slug>.json
+# (err_<slug>.json while it keeps failing), so stopping at any point loses nothing.
+$Utf8 = New-Object Text.UTF8Encoding($false)
+
+function Get-StoreDir([string]$Name) { Join-Path $DataDir $Name }
+
+# Returns @{ Rec = record; Path = file written (null when a good copy was kept instead) }.
+# A list's record folder name: coding records are kept per language pair, so another language is a
+# separate extract.
+function Get-StoreKey($Job) {
+    $n = Get-ListName $Job
+    if ($Job.Section -eq 'coding') { "coding_${n}_$(Get-LangTag)" } else { $n }
+}
+# The record folder for a list. Coding records saved before stores were split by language are adopted
+# (moved into the language-tagged folder) when they were saved with the languages now chosen.
+function Resolve-Store([string]$Section, [string]$Name, [string]$StoreKey) {
+    $store = Get-StoreDir $StoreKey
+    if ($Section -eq 'coding' -and -not (Test-Path $store)) {
+        $oldStore = Get-StoreDir "coding_$Name"
+        $oldMeta = Join-Path $oldStore '_meta.json'
+        if ((Test-Path $oldMeta) -and -not (Get-ChildItem $DataDir -Directory -Filter "coding_${Name}_*" -ErrorAction SilentlyContinue)) {
+            $ol = (Get-Content $oldMeta -Raw -Encoding UTF8 | ConvertFrom-Json).lang
+            if ($ol -and "$($ol.code)" -eq "$CodeLang" -and "$($ol.db)" -eq "$DbLang") {
+                Move-Item -LiteralPath $oldStore -Destination $store
+                Write-Host "  Using the $((Get-ChildItem $store -Filter 'q_*.json').Count) records already saved with these languages."
+            }
+        }
+    }
+    $store
+}
+
+function Save-Record([string]$Dir, [string]$Json) {
+    $rec = $Json | ConvertFrom-Json
+    $slug = $rec.slug
+    if (-not $slug) { return $null }
+    if ($rec.error) {
+        if (Test-Path (Join-Path $Dir "q_$slug.json")) { return [pscustomobject]@{ Rec = $rec; Path = $null } }   # keep the good copy
+        $path = Join-Path $Dir "err_$slug.json"
+    } else {
+        $path = Join-Path $Dir "q_$slug.json"
+        Remove-Item (Join-Path $Dir "err_$slug.json") -ErrorAction SilentlyContinue
+    }
+    [IO.File]::WriteAllText($path, $Json, $Utf8)
+    [pscustomobject]@{ Rec = $rec; Path = $path }
+}
+
+# Writes the Markdown for one saved question, and refreshes the list's index.
+function Write-QuestionMarkdown([string]$Name, [string]$RecordPath) {
+    & $Python -I $Converter --one $RecordPath --folder $RunStamp --out $script:ListOut | Out-Null
+}
+function Update-Index([string]$StoreKey, [string]$Dir) {
+    # the combined JSON for an index refresh goes to %TEMP%, so refreshing after every item stays quick on slow drives
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) "datainterview_index_$StoreKey.json"
+    & $Python -I $Converter (Write-Combined $StoreKey $Dir $tmp $script:RunSlugs) --index-only --out $script:ListOut --folder $RunStamp --run-note | Out-Null
+}
+
+# Combined index <options>\all_runs.md over everything saved for this list, linking into each run folder
+# (and into older-layout folders <section>\<run>\<list>\ from before options folders existed).
+function Update-AllRuns([string]$Section, [string]$StoreKey, [string]$Dir, [string]$ListName) {
+    if (-not (Get-ChildItem $Dir -Filter '*_*.json' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(q|err)_' })) { return }
+    $search = @()
+    foreach ($r in Get-ChildItem (Get-SectionBase $Section) -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d{4}-\d\d-\d\d_\d{4}(\d\d)?$' }) {
+        $old = Join-Path $r.FullName $ListName
+        if (Test-Path $old) { $search += @('--search', $old) }
+    }
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) "datainterview_all_$StoreKey.json"
+    $idx = & $Python -I $Converter (Write-Combined $StoreKey $Dir $tmp) --all-runs --out $script:ListOut @search
+    if ($LASTEXITCODE -eq 0 -and $idx) { Write-Host "  Combined index: $idx" }
+}
+
+# One-time split of an older single-file result (datainterview_<name>.json) into per-question files.
+function Import-OldResult([string]$Name, [string]$Dir) {
+    $old = Join-Path $DataDir "datainterview_$Name.json"
+    if ((Get-ChildItem $Dir -Filter '*.json' -ErrorAction SilentlyContinue) -or -not (Test-Path $old)) { return }
+    $data = Get-Content $old -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($q in $data.questions) { Save-Record $Dir ($q | ConvertTo-Json -Depth 20 -Compress) | Out-Null }
+    $meta = [ordered]@{ role = $data.role; difficulty = $data.difficulty; name = $Name; filters = $data.filters; total = $data.total; slugs = @($data.questions.slug) }
+    [IO.File]::WriteAllText((Join-Path $Dir '_meta.json'), ($meta | ConvertTo-Json -Depth 5), $Utf8)
+    Write-Host "  Imported $(@($data.questions).Count) questions from $old"
+}
+
+function Get-DoneSlugs([string]$Dir) {
+    @(Get-ChildItem $Dir -Filter 'q_*.json' -ErrorAction SilentlyContinue | ForEach-Object { $_.BaseName.Substring(2) })
+}
+
+# Joins the per-question files into datainterview_<name>.json (the converter's input). No re-parsing.
+function Write-Combined([string]$Name, [string]$Dir, [string]$OutFile = '', $Only = $null) {
+    $metaPath = Join-Path $Dir '_meta.json'
+    $meta = if (Test-Path $metaPath) { Get-Content $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+    $files = @(Get-ChildItem $Dir -Filter 'q_*.json')
+    $done = @{}; foreach ($f in $files) { $done[$f.BaseName.Substring(2)] = $true }
+    $files += @(Get-ChildItem $Dir -Filter 'err_*.json' | Where-Object { -not $done[$_.BaseName.Substring(4)] })
+    if ($meta -and $meta.slugs) {                                   # only questions still in the list
+        $inList = @{}; foreach ($x in $meta.slugs) { $inList[$x] = $true }
+        $files = @($files | Where-Object { $inList[($_.BaseName -replace '^(q|err)_', '')] })
+    }
+    if ($null -ne $Only) {                                          # just these items (one run's captures)
+        $want = @{}; foreach ($x in $Only) { $want[[string]$x] = $true }
+        $files = @($files | Where-Object { $want[($_.BaseName -replace '^(q|err)_', '')] })
+    }
+    $head = [ordered]@{
+        source = 'datainterview.com'; section = $meta.section; playlist = $meta.playlist; role = $meta.role; difficulty = $meta.difficulty
+        name = $(if ($meta -and $meta.name) { $meta.name } else { $Name -replace '^coding_', '' })
+        filters = $meta.filters; capturedAt = (Get-Date).ToUniversalTime().ToString('o')
+        total = if ($meta) { $meta.total } else { $files.Count }
+        order = if ($meta -and $meta.slugs) { @($meta.slugs) } else { @() }      # display order -> file positions
+    } | ConvertTo-Json -Depth 5 -Compress
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append($head.Substring(0, $head.Length - 1)).Append(',"questions":[')
+    for ($i = 0; $i -lt $files.Count; $i++) {
+        if ($i) { [void]$sb.Append(',') }
+        [void]$sb.Append([IO.File]::ReadAllText($files[$i].FullName, $Utf8))
+    }
+    [void]$sb.Append(']}')
+    $out = if ($OutFile) { $OutFile } else { Join-Path $DataDir "datainterview_$Name.json" }
+    [IO.File]::WriteAllText($out, $sb.ToString(), $Utf8)
+    $out
+}
+
+# Enter in this window = stop after the current question (only when there is a real console).
+$script:canReadKeys = $true
+try { if ([Console]::IsInputRedirected) { $script:canReadKeys = $false } } catch { $script:canReadKeys = $false }
+function Test-EnterPressed {
+    if (-not $script:canReadKeys) { return $false }
+    while ([Console]::KeyAvailable) { if ([Console]::ReadKey($true).Key -eq 'Enter') { return $true } }
+    return $false
+}
+
+# ======================================================================== -Rebuild: Markdown from saved records
+if ($Rebuild) {
+    Write-Step "Rebuilding Markdown from saved records (the site is not used)"
+    $results = @()
+    foreach ($job in $jobs) {
+        $section = $job.Section
+        $name = Get-ListName $job
+        $optName = Get-OptionName $job
+        $storeKey = Get-StoreKey $job
+        $store = Resolve-Store $section $name $storeKey
+        $script:ListOut = Join-Path (Get-SectionBase $section) $optName
+        $label = "$(if ($section -eq 'coding') { 'Coding' } else { 'Questions' })/$optName"
+        $saved = @(Get-ChildItem $store -Filter 'q_*.json' -ErrorAction SilentlyContinue).Count
+        $failed = @(Get-ChildItem $store -Filter 'err_*.json' -ErrorAction SilentlyContinue).Count
+        if (-not ($saved + $failed)) {
+            Write-Host "  $label - no saved records in $store" -ForegroundColor DarkYellow
+            $results += [pscustomobject]@{ List = $label; Saved = 0; Failed = 0; Status = 'nothing saved' }
+            continue
+        }
+        Write-Host "  $label - $saved saved, $failed failed -> $script:ListOut\$RunStamp"
+        $runJson = Join-Path ([IO.Path]::GetTempPath()) "datainterview_rebuild_$storeKey.json"
+        & $Python -I $Converter (Write-Combined $storeKey $store $runJson) --out $script:ListOut --folder $RunStamp --rebuild-note | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "build_markdown.py failed for $label." }
+        Update-AllRuns $section $storeKey $store $name
+        $results += [pscustomobject]@{ List = $label; Saved = $saved; Failed = $failed; Status = 'rebuilt' }
+    }
+    Write-Step 'Summary'
+    $results | Format-Table -AutoSize | Out-String | Write-Host
+    Write-Host "Rebuilt Markdown is in the $RunStamp folders inside each list's folder."
+    Wait-Enter 'Press Enter to close'
+    exit 0
+}
+
+# ======================================================================== extract each list
+New-Item -ItemType Directory -Force $DataDir | Out-Null
+$results = @()
+$stopAll = $false
+if ($script:canReadKeys) { Write-Host ''; Write-Host 'Tip: press Enter at any time to stop after the current question (run again to resume).' -ForegroundColor DarkGray }
+
+foreach ($job in $jobs) {
+    if ($stopAll) { break }
+    $section = $job.Section
+    $name = Get-ListName $job                                         # e.g. data_engineer_medium, playlist_data_engineering
+    $optName = Get-OptionName $job                                    # folder named after the chosen options
+    $storeKey = Get-StoreKey $job
+    $query = Get-ListQuery $job
+    $script:ListOut = Join-Path (Get-SectionBase $section) $optName  # holds one folder per run
+    $script:RunSlugs = New-Object System.Collections.Generic.List[string]
+    $script:TickArgs = @()
+    Write-Step ("Extracting {0}: {1}" -f $(if ($job.Playlist) { 'Coding playlist' } elseif ($section -eq 'coding') { 'Coding' } else { 'Questions' }), $(if ($job.Playlist) { $job.Playlist } else { $name }))
+    if ($section -eq 'coding') { Write-Host "  Languages: $(if ($CodeLang) { $CodeLang } else { 'site default' }) (coding), $(if ($DbLang) { $DbLang } else { 'site default' }) (database)" }
+
+    $store = Resolve-Store $section $name $storeKey
+    New-Item -ItemType Directory -Force $store | Out-Null
+    Import-OldResult $storeKey $store
+
+    # ---- already complete? (use -Refresh to look for new questions)
+    $metaPath = Join-Path $store '_meta.json'
+    $doneSlugs = Get-DoneSlugs $store
+    if (-not $Refresh -and (Test-Path $metaPath)) {
+        $meta = Get-Content $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $have = @{}; foreach ($x in $doneSlugs) { $have[$x] = $true }
+        $missing = @($meta.slugs | Where-Object { -not $have[$_] })
+        if ($meta.slugs -and $missing.Count -eq 0) {
+            Write-Host "  All $($meta.total) questions already saved - skipping (use -Refresh to check for new ones)." -ForegroundColor Green
+            Write-Host "  Their Markdown is in the run folders under $script:ListOut"
+            Update-AllRuns $section $storeKey $store $name
+            $results += [pscustomobject]@{ List = "$section/$optName"; Questions = $meta.total; Saved = $meta.total; Failed = 0; Status = 'already complete' }
+            continue
+        }
+    }
+    if ($doneSlugs.Count) { Write-Host "  Resuming: $($doneSlugs.Count) already saved by earlier runs (their Markdown stays in those runs' folders)." }
+    Write-Host "  This run's folder: $script:ListOut\$RunStamp"
+
+    $newCount = 0
+    $sinceIndex = 0
+    $attempt = 0
+    while ($true) {
+        $attempt++
+        Open-Url (Get-ListUrl $job)
+        $skipJson = ConvertTo-Json -InputObject @($doneSlugs) -Compress
+        $refreshJs = if ($Refresh -and $attempt -eq 1) { 'true' } else { 'false' }
+        Invoke-Js "window.DI_NO_DOWNLOAD = true; window.DI_SKIP = $skipJson; window.DI_REFRESH_LIST = $refreshJs; window.DI_CODING_LANG = { db: '$DbLang', code: '$CodeLang' }; window.__DI_STATE = null; window.__DI_OUT = null; window.__DI_META = null; delete window.DI_CONFIG; delete window.DI_TEST; true" | Out-Null
+        Invoke-Js ($extractorSource + "`n;true") | Out-Null
+
+        $last = ''
+        $lostSince = $null
+        $state = $null
+        $fetched = 0
+        $metaSaved = $false
+        while ($true) {
+            Start-Sleep -Seconds 2
+            if (-not $stopAll -and (Test-EnterPressed)) {
+                $stopAll = $true
+                Write-Host '  Stopping after the current question...' -ForegroundColor Yellow
+                try { Invoke-Js 'window.DI && window.DI.stop(); true' | Out-Null } catch {}
+            }
+            try { $state = Invoke-Js "window.__DI_STATE ? JSON.stringify(window.__DI_STATE) : ''" } catch { try { Connect-Page } catch {}; $state = '' }
+            if (-not $state) {
+                # the page reloaded and lost the script; everything finished so far is on disk, so restart it
+                if (-not $lostSince) { $lostSince = Get-Date }
+                if (((Get-Date) - $lostSince).TotalSeconds -gt 20) { break }
+                continue
+            }
+            $lostSince = $null
+            $s = $state | ConvertFrom-Json
+
+            # ---- list info, once
+            if (-not $metaSaved) {
+                $m = Invoke-Js 'window.__DI_META ? JSON.stringify(window.__DI_META) : ""'
+                if ($m) { [IO.File]::WriteAllText($metaPath, $m, $Utf8); $metaSaved = $true }
+            }
+            # ---- copy newly finished questions to disk
+            $n = [int](Invoke-Js 'window.__DI_OUT ? window.__DI_OUT.length : 0')
+            while ($fetched -lt $n) {
+                $json = Invoke-Js "JSON.stringify(window.__DI_OUT[$fetched])"
+                $r = Save-Record $store $json
+                if ($r -and $r.Rec -and $r.Rec.slug -and -not $script:RunSlugs.Contains([string]$r.Rec.slug)) { $script:RunSlugs.Add([string]$r.Rec.slug) }
+                if ($r -and $r.Path) {
+                    Write-QuestionMarkdown $name $r.Path          # the .md appears right away
+                    if (-not $r.Rec.error) { $newCount++ }
+                    $sinceIndex++
+                }
+                $fetched++
+            }
+            if ($sinceIndex -gt 0) { Update-Index $storeKey $store; $sinceIndex = 0 }   # index refreshed after every item
+
+            if ($s.phase -eq 'list') {
+                Write-Progress -Activity "Extracting $name" -Status 'Collecting the question list...'
+            } elseif ($s.phase -eq 'questions' -and $s.total -gt 0) {
+                $pct = [math]::Min(100, [int](100 * ($s.done + $s.errors) / $s.total))
+                Write-Progress -Activity "Extracting $name" -Status ("{0}/{1} saved, {2} failed - {3}" -f $s.done, $s.total, $s.errors, $s.current) -PercentComplete $pct
+                # one line per finished question: count after it, its title, and any problem
+                $key = "$($s.done)/$($s.errors)"
+                if ($s.lastDone -and $key -ne $last) {
+                    $line = "  [$($s.done + $s.errors)/$($s.total)] $($s.lastDone)"
+                    if ($s.message) { Write-Host "$line  (failed: $($s.message))" -ForegroundColor DarkYellow }
+                    else { Write-Host $line }
+                    $last = $key
+                }
+            }
+            if ($s.finished -and $fetched -ge $n) { break }
+        }
+        Write-Progress -Activity "Extracting $name" -Completed
+
+        if (-not $state) {
+            if ($attempt -ge 5) { throw "Extraction for $name kept stopping." }
+            Write-Host '  The page reloaded; resuming...' -ForegroundColor DarkYellow
+            $doneSlugs = Get-DoneSlugs $store
+            continue
+        }
+        if ($s.phase -eq 'failed') { throw "Extraction for $name failed: $($s.message)" }
+        if ($s.locked -and -not $stopAll) {
+            Write-Host '  Content became locked (signed out?).' -ForegroundColor Yellow
+            Confirm-Access $section $query          # opens the login page if needed, then resumes
+            $doneSlugs = Get-DoneSlugs $store
+            continue
+        }
+        break
+    }
+
+    # ---- combine and convert whatever is on disk (also after a stop)
+    $jsonPath = Write-Combined $storeKey $store                      # everything saved so far, for your records
+    Write-Host "  Saved $jsonPath"
+    if ($script:RunSlugs.Count) {                                    # this run's folder: only what it captured
+        $runJson = Join-Path ([IO.Path]::GetTempPath()) "datainterview_run_$storeKey.json"
+        & $Python -I $Converter (Write-Combined $storeKey $store $runJson $script:RunSlugs) --out $script:ListOut --folder $RunStamp --run-note
+        if ($LASTEXITCODE -ne 0) { throw "build_markdown.py failed for $name." }
+    } else { Write-Host '  Nothing new captured in this run, so no run folder was made.' }
+    Update-AllRuns $section $storeKey $store $name
+    $saved = (Get-DoneSlugs $store).Count
+    $total = if (Test-Path $metaPath) { (Get-Content $metaPath -Raw | ConvertFrom-Json).total } else { $s.total }
+    $status = if ($stopAll) { 'stopped - run again to resume' } elseif ($saved -lt $total) { 'some failed - run again to retry' } else { 'complete' }
+    $results += [pscustomobject]@{ List = "$section/$optName"; Questions = $total; Saved = $saved; Failed = $total - $saved; Status = $status }
+}
+
+Write-Step $(if ($stopAll) { 'Stopped' } else { 'Done' })
+$results | Format-Table -AutoSize | Out-String | Write-Host
+Write-Host "Markdown from this run is in the $RunStamp folders inside each list's folder under $OutRoot\Questions and $OutRoot\Coding"
+if ($stopAll -or ($results | Where-Object { $_.Failed -gt 0 })) {
+    Write-Host 'Run run.ps1 again to resume: saved questions are skipped, the rest are fetched.' -ForegroundColor Cyan
+}
+Wait-Enter 'Press Enter to close'
