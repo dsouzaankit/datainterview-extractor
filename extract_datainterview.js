@@ -477,7 +477,9 @@
     // open the language menu and look for the wanted language; twice, as a slow page can miss the first try
     let item = null;
     for (let attempt = 0; attempt < 2 && !item; attempt++) {
-      const trigger = [...document.querySelectorAll('button')].find((b) => LABEL_SET.has(b.innerText.trim()));
+      // the language button ("Select coding language"; its text is now "Language" above the language's name)
+      const trigger = document.querySelector('button[aria-label="Select coding language"]')
+        || [...document.querySelectorAll('button')].find((b) => LABEL_SET.has(b.innerText.trim().split('\n').pop().trim()));
       if (!trigger) { await sleep(1000); continue; }
       press(trigger);
       item = await waitFor(() => [...document.querySelectorAll('[role=menuitem],[role=option],[role=menuitemradio]')]
