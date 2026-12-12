@@ -52,6 +52,7 @@ pwsh -File .\run.ps1
 | `-CheckOnly` | Check the browser connection and sign-in, then exit |
 | `-SetLogin` | Save your email and password for automatic sign-in, then exit (see Saved sign-in) |
 | `-ClearLogin` | Remove the saved sign-in, then exit |
+| `-KeepBrowser` | Leave the browser open at the end (see below) |
 | `-Port <n>` | DevTools port, default 9227 |
 
 ## What is captured
@@ -119,6 +120,7 @@ Each list gets a folder named after its chosen options. Inside it, each run gets
 ```
 
 - **`all_runs.md`** lists every item saved for the list so far, in list order within each topic, each linked to its file in whichever run folder holds it, with the run's timestamp. If an item has files in several runs (a failure re-captured later), it links the newest. Items whose Markdown is in an older-layout folder (`<root>\Coding\<run>\<list>\`, from before options folders) are linked there. Older-layout files are matched by problem number and slug only, not language, so if the same list was once extracted in another language under the old layout, it may link that copy. It is refreshed at the end of each run of the list, when a complete list is skipped, and by `-Rebuild`. Boxes ticked in it or in any run's index are kept.
+- **Complete folder:** when a run finishes a list whose items are spread over several run folders (it was stopped, or items failed and were retried later), that run's folder gets every item of the list, not just the ones it captured, and its index heading says "complete". Ticked boxes are carried over, and `all_runs.md` then links to it. A list skipped as already complete gets one the same way if it has none yet. Lists finished in a single run need none: their run folder already holds everything.
 
 - `<options>` joins the list's chosen options: `data_engineer_medium` for Questions; for Coding the two languages are added, `ai_engineer_medium_python_pyspark` (coding language, then database language; `sitedefault` if left to the site).
 - A playlist's folder is `playlist_<name>_<coding language>_<database language>`, e.g. `Coding\playlist_meta_sql_python_postgres\`. Inside a run folder, files are grouped by the playlist's own sections and numbered in playlist order, and the index is titled "Coding Playlist: <title>". Each file links back to its playlist.
@@ -241,4 +243,6 @@ Pasted by hand, the extractor keeps captured items in memory only: keep the tab 
 ## Notes
 
 - A Coding list is slow: each problem needs a language switch and three tabs. Allow roughly 10–15 seconds per problem; 800 problems take a few hours. Stop and resume whenever you like.
+- Speed is not throttled on purpose: the only deliberate pause is 1.5 seconds between items. The browser `run.ps1` opens has Chrome's background slow-down turned off. Without that, after a few minutes in the background (minimised or covered) Chrome runs the page's timers once a minute, and each item takes 60 seconds. If the run reuses a browser that was already open, close it and run again so it is reopened with these settings.
+- When you press Enter to close at the end (after a finish, a stop with Enter, or an error), `run.ps1` closes the browser if it opened it, so the next run starts it afresh with current settings. A browser that was already open when the run started is left alone, and `-KeepBrowser` keeps it open. Ctrl+C or closing the PowerShell window leaves it open. The sign-in is kept either way: it's in the browser profile.
 - The content is your account's paid material. Keep the output for your own study.

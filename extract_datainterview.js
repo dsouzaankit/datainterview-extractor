@@ -392,15 +392,18 @@
     await waitStable(currentLib, 3000);                         // let the site settle its own choice first
     if (currentLib() === want) return want;
     const label = LIB_LABELS[want];
-    const trigger = [...document.querySelectorAll('button')].find((b) => LABEL_SET.has(b.innerText.trim()));
-    if (!label || !trigger) return currentLib();
-    press(trigger);
-    const item = await waitFor(() => [...document.querySelectorAll('[role=menuitem],[role=option],[role=menuitemradio]')]
-      .find((o) => o.innerText.trim().split('\n')[0] === label), 3000);
-    if (!item) {                                                 // this problem does not offer that language
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      return currentLib();
+    if (!label) return currentLib();
+    // open the language menu and look for the wanted language; twice, as a slow page can miss the first try
+    let item = null;
+    for (let attempt = 0; attempt < 2 && !item; attempt++) {
+      const trigger = [...document.querySelectorAll('button')].find((b) => LABEL_SET.has(b.innerText.trim()));
+      if (!trigger) { await sleep(1000); continue; }
+      press(trigger);
+      item = await waitFor(() => [...document.querySelectorAll('[role=menuitem],[role=option],[role=menuitemradio]')]
+        .find((o) => o.innerText.trim().split('\n')[0] === label), 6000);
+      if (!item) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await sleep(800); }
     }
+    if (!item) return currentLib();                              // this problem does not offer that language
     press(item);
     await waitFor(() => currentLib() === want, 8000);
     await sleep(800);

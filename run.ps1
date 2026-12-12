@@ -25,6 +25,8 @@
   -SetLogin saves your datainterview.com email and password (the password encrypted for your Windows
      account) in config.json, so the run can sign in again by itself when the session ends (login.ps1).
      -ClearLogin removes them. Google / GitHub sign-in accounts are not supported.
+  -KeepBrowser leaves the browser open at the end. Otherwise a browser this run opened is closed when you press
+     Enter to close (after a finish, a stop or an error); a browser that was already open is left alone.
 
   Output is incremental: each question's .md is written as soon as it is fetched, and the
   index <OutDir>\<role>_<difficulty>.md is refreshed every 10 questions and at the end.
@@ -43,6 +45,7 @@ param(
     [switch]$Rebuild,
     [switch]$SetLogin,
     [switch]$ClearLogin,
+    [switch]$KeepBrowser,
     [int]$Port = 9227
 )
 
@@ -51,6 +54,7 @@ trap {
     Write-Host ""
     Write-Host "ERROR: $_" -ForegroundColor Red
     Read-Host 'Press Enter to close' | Out-Null
+    try { Close-OwnBrowser } catch {}
     exit 1
 }
 $Here        = $PSScriptRoot
@@ -182,6 +186,30 @@ function Test-DebugPort {
     try { Invoke-RestMethod "http://127.0.0.1:$Port/json/version" -TimeoutSec 2 | Out-Null; return $true } catch { return $false }
 }
 
+# Closes the browser if this run opened it (not with -KeepBrowser): asks it to close through DevTools, so it saves
+# its profile (sign-in) normally; only if it is still open after 10 seconds are its processes ended.
+$script:OpenedBrowser = $false
+function Close-OwnBrowser {
+    if (-not $script:OpenedBrowser -or $KeepBrowser) { return }
+    $script:OpenedBrowser = $false
+    try {
+        $v = Invoke-RestMethod "http://127.0.0.1:$Port/json/version" -TimeoutSec 2
+        $bws = New-Object System.Net.WebSockets.ClientWebSocket
+        $null = $bws.ConnectAsync([Uri]$v.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait(5000)
+        $msg = [Text.Encoding]::UTF8.GetBytes('{"id":1,"method":"Browser.close"}')
+        $seg = New-Object System.ArraySegment[byte] -ArgumentList (, $msg)
+        $null = $bws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [Threading.CancellationToken]::None).Wait(5000)
+    } catch {}
+    $t0 = Get-Date
+    while ((Test-DebugPort) -and ((Get-Date) - $t0).TotalSeconds -lt 10) { Start-Sleep -Milliseconds 500 }
+    if (Test-DebugPort) {
+        Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -match "--remote-debugging-port=$Port(\s|$)" } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    }
+    Write-Host 'Browser closed.' -ForegroundColor DarkGray
+}
+
 if (-not $Rebuild) {
 Write-Step 'Opening the browser'
 if (-not (Test-DebugPort)) {
@@ -191,13 +219,21 @@ if (-not (Test-DebugPort)) {
         "--remote-debugging-port=$Port",
         "--user-data-dir=`"$ProfileDir`"",
         '--no-first-run', '--no-default-browser-check',
+        # keep full speed while the window is in the background, minimised or covered: otherwise Chrome
+        # lets the page's timers run only once a minute after a few minutes, and each item takes 60 s
+        '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+        '--disable-backgrounding-occluded-windows', '--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion',
         "$Site/questions"
     ) | Out-Null
+    $script:OpenedBrowser = $true
     $t0 = Get-Date
     while (-not (Test-DebugPort)) {
         if (((Get-Date) - $t0).TotalSeconds -gt 30) { throw "The browser did not open its debugging port ($Port)." }
         Start-Sleep -Milliseconds 500
     }
+} else {
+    Write-Host 'Using the browser that is already open. If items take about a minute each, close that browser and run again:' -ForegroundColor DarkGray
+    Write-Host 'the run then reopens it with background slow-down turned off.' -ForegroundColor DarkGray
 }
 Write-Host "Browser ready (profile: $ProfileDir)"
 }
@@ -215,6 +251,7 @@ function Connect-Page {
     $script:ws = New-Object System.Net.WebSockets.ClientWebSocket
     $script:ws.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(20)
     $script:ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
+    try { Invoke-Cdp 'Emulation.setFocusEmulationEnabled' @{ enabled = $true } | Out-Null } catch {}   # page acts as focused
 }
 
 function Receive-Message {
@@ -353,6 +390,7 @@ if ($CheckOnly -and -not $Rebuild) {
     Start-Sleep -Seconds 3
     $count = Invoke-Js "(document.body.innerText.match(/(\d+) results/) || [])[1] || '?'"
     Write-Host ("Connected. {0} {1}/{2} list shows {3} items. Output root: {4}" -f $firstJob.Section, $firstJob.Role, $firstJob.Difficulty, $count, $OutRoot) -ForegroundColor Green
+    Close-OwnBrowser
     exit 0
 }
 
@@ -425,6 +463,25 @@ function Update-AllRuns([string]$Section, [string]$StoreKey, [string]$Dir, [stri
     $tmp = Join-Path ([IO.Path]::GetTempPath()) "datainterview_all_$StoreKey.json"
     $idx = & $Python -I $Converter (Write-Combined $StoreKey $Dir $tmp) --all-runs --out $script:ListOut @search
     if ($LASTEXITCODE -eq 0 -and $idx) { Write-Host "  Combined index: $idx" }
+}
+
+# True when a list's items are spread over several run folders and no folder holds the whole list yet
+function Test-NeedsComplete([string]$ListOut) {
+    $idx = @(Get-ChildItem $ListOut -Filter '*.md' -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -match '^\d{4}-\d\d-\d\d_\d{4}(\d\d)?$' })
+    if ($idx.Count -lt 2) { return $false }
+    foreach ($f in $idx) { if ((Get-Content $f.FullName -TotalCount 1 -Encoding UTF8 -ErrorAction SilentlyContinue) -match ' · complete ') { return $false } }
+    $true
+}
+# A complete list whose items came from several runs: writes every item into this run's folder (index marked
+# "complete"), keeping the boxes ticked so far, and points all_runs.md at it.
+function Write-CompleteFolder([string]$Section, [string]$StoreKey, [string]$Dir, [string]$ListName) {
+    $json = Join-Path ([IO.Path]::GetTempPath()) "datainterview_complete_$StoreKey.json"
+    $ticks = @(); $all = Join-Path $script:ListOut 'all_runs.md'
+    if (Test-Path $all) { $ticks = @('--ticks-from', $all) }
+    & $Python -I $Converter (Write-Combined $StoreKey $Dir $json) --out $script:ListOut --folder $RunStamp --complete-note @ticks | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Host '  build_markdown.py failed writing the complete folder.' -ForegroundColor Red; return }
+    Write-Host "  The list is complete over several runs: all of it is now in $script:ListOut\$RunStamp" -ForegroundColor Green
+    Update-AllRuns $Section $StoreKey $Dir $ListName
 }
 
 # One-time split of an older single-file result (datainterview_<name>.json) into per-question files.
@@ -568,6 +625,7 @@ foreach ($job in $jobs) {
             Write-Host "  All $($meta.total) questions already saved - skipping (use -Refresh to check for new ones)." -ForegroundColor Green
             Write-Host "  Their Markdown is in the run folders under $script:ListOut"
             Update-AllRuns $section $storeKey $store $name
+            if (Test-NeedsComplete $script:ListOut) { Write-CompleteFolder $section $storeKey $store $name }
             $results += [pscustomobject]@{ List = "$section/$optName"; Questions = $meta.total; Saved = $meta.total; Failed = 0; Status = 'already complete' }
             continue
         }
@@ -680,6 +738,7 @@ foreach ($job in $jobs) {
     $saved = (Get-DoneSlugs $store).Count
     $total = if (Test-Path $metaPath) { (Get-Content $metaPath -Raw | ConvertFrom-Json).total } else { $s.total }
     $status = if ($stopAll) { 'stopped - run again to resume' } elseif ($saved -lt $total) { 'some failed - run again to retry' } else { 'complete' }
+    if ($status -eq 'complete' -and $total -gt 0 -and (Test-NeedsComplete $script:ListOut)) { Write-CompleteFolder $section $storeKey $store $name }
     $results += [pscustomobject]@{ List = "$section/$optName"; Questions = $total; Saved = $saved; Failed = $total - $saved; Status = $status }
 }
 
@@ -691,3 +750,4 @@ if ($stopAll -or ($results | Where-Object { $_.Failed -gt 0 })) {
     Write-Host 'Run run.ps1 again to resume: saved questions are skipped, the rest are fetched.' -ForegroundColor Cyan
 }
 Wait-Enter 'Press Enter to close'
+Close-OwnBrowser

@@ -446,6 +446,8 @@ def main():
                     help="mark the index as holding only the items captured in that run")
     ap.add_argument("--rebuild-note", action="store_true",
                     help="mark the index as rebuilt from every saved record of the list (run.ps1 -Rebuild)")
+    ap.add_argument("--complete-note", action="store_true",
+                    help="mark the index as the whole list, gathered over several runs (written by run.ps1 when a list completes)")
     ap.add_argument("--all-runs", action="store_true",
                     help="write <out>/all_runs.md: one index over every saved item, linking into the run folders")
     ap.add_argument("--search", action="append", default=[], metavar="DIR",
@@ -480,7 +482,8 @@ def main():
         ap.error("give a JSON file, or --one")
     for jf in args.json_files:
         build(Path(jf), Path(args.out), args.force, args.index_only, [Path(t) for t in args.ticks_from],
-              folder=args.folder, run_note=args.run_note or args.rebuild_note, rebuilt=args.rebuild_note)
+              folder=args.folder, run_note=args.run_note or args.rebuild_note or args.complete_note,
+              rebuilt=args.rebuild_note, complete=args.complete_note)
 
 
 def question_rel(q: dict) -> Path:
@@ -532,7 +535,7 @@ def is_ours(text: str) -> bool:
 
 
 def build(json_path: Path, out: Path, force: bool, index_only: bool = False, ticks_from: list | None = None,
-          folder: str | None = None, run_note: bool = False, rebuilt: bool = False):
+          folder: str | None = None, run_note: bool = False, rebuilt: bool = False, complete: bool = False):
     data = json.loads(json_path.read_text(encoding="utf-8"))
     qs = data["questions"]
     order = {slug: i + 1 for i, slug in enumerate(data.get("order") or [])}
@@ -575,7 +578,11 @@ def build(json_path: Path, out: Path, force: bool, index_only: bool = False, tic
              f"Captured {data.get('capturedAt', '')[:10]} with `extraction_script/extract_datainterview.js`. "
              f"{len(qs)} of {data.get('total', len(qs))} questions captured"
              + (f"; {len(missing_sol)} without a solution." if missing_sol else "."), ""]
-    if rebuilt:
+    if complete:
+        lines[0] += f" · complete {name}"
+        lines += [f"Every item of this list, gathered over several runs and written together when run `{name}` "
+                  f"finished the list. The earlier run folders beside it hold the same items as each run captured them.", ""]
+    elif rebuilt:
         lines[0] += f" · rebuilt {name}"
         lines += [f"Rebuilt in `{name}` from every record saved for this list (`run.ps1 -Rebuild`), without visiting "
                   f"the site, so items show what was captured when they were saved.", ""]
