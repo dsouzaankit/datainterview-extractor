@@ -378,6 +378,87 @@
     return c.innerHTML;
   }
 
+  // Database tab (SQL / dataframe problems). The schema explorer is drawn as a diagram of table cards (a header,
+  // then a row per column: name, type); it becomes a Column / Type table per input table. Each data preview shows
+  // 5 rows; its "Expand <table>" button opens an overlay with every row, which replaces the preview.
+  const overlayTable = () => {
+    const o = [...document.querySelectorAll('div.fixed.inset-0')].find((d) => d.querySelector('table') && !d.closest('[role=tabpanel]'));
+    return o ? o.querySelector('table') : null;
+  };
+  async function captureDatabase(panel) {
+    const full = new Map();                                       // marker -> the table with every row
+    let k = 0;
+    for (const b of [...panel.querySelectorAll('button[title^="Expand "]')]) {
+      const sec = b.closest('section');
+      if (!sec || !sec.querySelector('table')) continue;
+      const id = 'di' + (k++);
+      sec.setAttribute('data-di-preview', id);
+      press(b);
+      const t = await waitFor(overlayTable, 5000, 250);
+      if (t) full.set(id, t.cloneNode(true));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await waitFor(() => !overlayTable(), 3000, 200);
+    }
+    const c = panel.cloneNode(true);
+    for (const sec of panel.querySelectorAll('[data-di-preview]')) sec.removeAttribute('data-di-preview');
+    for (const sec of c.querySelectorAll('[data-di-preview]')) {
+      const t = full.get(sec.getAttribute('data-di-preview'));
+      sec.removeAttribute('data-di-preview');
+      if (!t) continue;
+      sec.querySelector('table').replaceWith(t);
+      for (const x of [...sec.querySelectorAll('*')]) {          // "Showing 5 of 21 rows" no longer applies
+        if (!x.children.length && /^Showing \d+ of \d+ rows?$/i.test(x.textContent.trim())) x.remove();
+      }
+    }
+    // headings: a section's title ("Schema explorer", "Data preview") and each table's name and row count
+    for (const sec of [...c.querySelectorAll('section')]) {
+      const head = sec.firstElementChild;
+      if (!head || head.querySelector('table')) continue;
+      const leaves = [...head.querySelectorAll('div, span, p')]                       // text elements (an icon beside is fine)
+        .filter((x) => x.textContent.trim() && ![...x.children].some((ch) => ch.tagName.toLowerCase() !== 'svg'));
+      if (sec.parentElement && sec.parentElement.closest('section')) {                 // a table in Data preview
+        const spans = leaves.filter((x) => x.tagName === 'SPAN');
+        if (!spans.length) continue;
+        const h = document.createElement('h4');
+        h.textContent = spans.map((x) => x.textContent.trim()).join(' · ');
+        head.replaceWith(h);
+      } else if (leaves[0] && leaves[0].tagName !== 'P' && leaves[0].textContent.trim().length < 50) {
+        const h = document.createElement('h3');
+        h.textContent = leaves[0].textContent.trim();                                    // drops the icon too
+        leaves[0].replaceWith(h);
+      }
+    }
+    // schema diagram -> one Column / Type table per input table
+    const colRows = [...c.querySelectorAll('span[title]')].filter((x) => !x.closest('table') && !x.closest('button'));
+    const cards = [...new Set(colRows.map((x) => x.parentElement && x.parentElement.parentElement).filter(Boolean))];
+    if (cards.length) {
+      const box = document.createElement('div');
+      for (const card of cards) {
+        const h = document.createElement('h4');
+        h.textContent = (card.firstElementChild && !card.firstElementChild.querySelector('span[title]') ? card.firstElementChild.textContent : '').trim() || 'table';
+        const tbl = document.createElement('table');
+        tbl.innerHTML = '<thead><tr><th>Column</th><th>Type</th></tr></thead><tbody></tbody>';
+        for (const x of card.querySelectorAll('span[title]')) {
+          const tr = document.createElement('tr');
+          for (const v of [x.textContent.trim() || x.getAttribute('title'), (x.nextElementSibling ? x.nextElementSibling.textContent : '').trim()]) {
+            const td = document.createElement('td'); td.textContent = v; tr.appendChild(td);
+          }
+          tbl.tBodies[0].appendChild(tr);
+        }
+        box.append(h, tbl);
+      }
+      const sec = cards[0].closest('section');
+      let root = cards[0];
+      if (sec) { while (root.parentElement && root.parentElement !== sec) root = root.parentElement; }
+      if (root === cards[0] || !cards.every((x) => root.contains(x))) {      // no section: the cards' common ancestor
+        root = cards[0];
+        while (root.parentElement && !cards.every((x) => root.contains(x))) root = root.parentElement;
+      }
+      root.replaceWith(box);
+    }
+    return cleanHtml(c);
+  }
+
   // Language menu labels per library value (from the site's language picker).
   const LIB_LABELS = { mysql: 'MySQL', postgres: 'PostgreSQL', oracle: 'Oracle SQL', tsql: 'SQL Server (T-SQL)',
     snowflake: 'Snowflake SQL', spark_sql: 'Spark SQL', pandas: 'Pandas', polars: 'Polars',
@@ -519,7 +600,7 @@
         const p = activePanel();
         return p && /content-database$/.test(p.id) && p.querySelector('table') ? p.innerHTML : null;
       }, 10000);
-      if (dbHtml) rec.databaseHtml = cleanHtml(activePanel());
+      if (dbHtml) rec.databaseHtml = await captureDatabase(activePanel());
     }
 
     // solution tab: official code + walkthrough

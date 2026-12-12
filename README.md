@@ -61,7 +61,7 @@ pwsh -File .\run.ps1
 
 **Coding:**
 - **Description tab:** the statement, table schemas and expected output, Function contract (inputs and returns), Examples (every example, including collapsed ones), Constraints, Hints, roles/companies/levels/tags, Similar Questions (as site links), any other titled section, and starter code in the chosen language
-- **Database tab:** the sample tables (database problems only)
+- **Database tab** (database problems only): the schema as a Column / Type table per input table (the site draws it as a diagram), the expected result's columns, and every row of each input table and of the expected result. The site previews 5 rows per table; the extractor opens each table's Expand view to get all of them.
 - **Solution tab:** the solution code in the chosen language, and the walkthrough
 
 Some questions (all Behavioral ones, at present) have no solution on the site yet; the Solution tab only says "Solution coming soon". These are saved as complete, with a note in place of the solution, and are not retried.
