@@ -4,6 +4,12 @@ Saves DataInterview **Questions** (`/questions`), **Coding** problems (`/coding`
 
 Put the scripts in a folder named `extraction_script` (for example `<media>\extraction_script\`). Output goes beside it, into `Questions\` and `Coding\` in the same parent folder (`<media>`).
 
+To get them, from inside `<media>`:
+
+```powershell
+git clone https://github.com/dsouzaankit/datainterview-extractor extraction_script
+```
+
 ## Requirements
 
 - **PowerShell 7** (`pwsh`). `winget install Microsoft.PowerShell`
