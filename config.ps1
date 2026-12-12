@@ -336,6 +336,7 @@ while ($true) {
         CourseFormat = $courseFormat
         OutRoot      = $outRoot
     }
+    if ($saved -and $saved.Login) { $config | Add-Member -NotePropertyName Login -NotePropertyValue $saved.Login }   # run.ps1 -SetLogin
     $config | ConvertTo-Json | Set-Content -Path $ConfigPath -Encoding UTF8
 
     Clear-Screen

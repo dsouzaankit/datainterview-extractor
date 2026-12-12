@@ -306,6 +306,9 @@
       rec.error = rec.locked ? 'premium-locked (not signed in / no access?)' : 'question did not render';
       return rec;
     }
+    if (/part of Premium/i.test(qp.innerText)) {           // only a teaser renders: signed out, or no access
+      rec.locked = true; rec.error = 'premium-locked (not signed in / no access?)'; return rec;
+    }
 
     const h1 = qp.querySelector('h1');
     rec.heading = h1.textContent.trim();
@@ -438,6 +441,9 @@
     }
 
     qp = activePanel();
+    if (/part of Premium/i.test(qp.innerText)) {           // only a teaser renders: signed out, or no access
+      rec.locked = true; rec.error = 'premium-locked (not signed in / no access?)'; return rec;
+    }
     const h1 = qp.querySelector('h1');
     rec.heading = h1.textContent.trim();
     const chips = h1.nextElementSibling;

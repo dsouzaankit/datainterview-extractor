@@ -22,6 +22,9 @@
   -Rebuild writes the Markdown again from the records saved in extraction_script\data, without the site
      (no browser): every saved item of each chosen list goes into a new run folder, and all_runs.md is
      refreshed to point at it.
+  -SetLogin saves your datainterview.com email and password (the password encrypted for your Windows
+     account) in config.json, so the run can sign in again by itself when the session ends (login.ps1).
+     -ClearLogin removes them. Google / GitHub sign-in accounts are not supported.
 
   Output is incremental: each question's .md is written as soon as it is fetched, and the
   index <OutDir>\<role>_<difficulty>.md is refreshed every 10 questions and at the end.
@@ -38,6 +41,8 @@ param(
     [string]$OutDir,
     [switch]$Refresh,
     [switch]$Rebuild,
+    [switch]$SetLogin,
+    [switch]$ClearLogin,
     [int]$Port = 9227
 )
 
@@ -58,6 +63,12 @@ $Site        = 'https://www.datainterview.com'
 
 function Write-Step($msg) { Write-Host ""; Write-Host "== $msg" -ForegroundColor Cyan }
 function Wait-Enter($msg) { Write-Host ""; Read-Host $msg | Out-Null }
+
+. (Join-Path $Here 'login.ps1')                 # saved sign-in: -SetLogin / -ClearLogin, Invoke-AutoLogin
+if ($SetLogin -or $ClearLogin) {
+    if ($ClearLogin) { Clear-SavedLogin } else { Set-SavedLogin }
+    exit 0
+}
 
 # ======================================================================== config
 if ($CheckOnly) {
@@ -287,10 +298,12 @@ function Test-Access([string]$Section, [string]$ListQuery) {
     return 'no-access'
 }
 
-# Sends the browser to the login page and waits until the user has signed in there.
+# Sends the browser to the login page and signs in with the saved login (run.ps1 -SetLogin), or else
+# waits until the user has signed in there.
 function Invoke-Login {
     $loginUrl = "$Site/login?redirect=" + [Uri]::EscapeDataString('/questions')
     Invoke-Cdp 'Page.navigate' @{ url = $loginUrl } | Out-Null
+    if (Invoke-AutoLogin) { Write-Host 'Signed in (saved login).' -ForegroundColor Green; return }
     Show-Browser
     Write-Host ''
     Write-Host 'Sign in to datainterview.com in the Chromium window (opened on the login page).' -ForegroundColor Yellow
@@ -565,6 +578,7 @@ foreach ($job in $jobs) {
     $newCount = 0
     $sinceIndex = 0
     $attempt = 0
+    $lockRounds = 0
     while ($true) {
         $attempt++
         Open-Url (Get-ListUrl $job)
@@ -642,7 +656,12 @@ foreach ($job in $jobs) {
         if ($s.phase -eq 'failed') { throw "Extraction for $name failed: $($s.message)" }
         if ($s.locked -and -not $stopAll) {
             Write-Host '  Content became locked (signed out?).' -ForegroundColor Yellow
-            Confirm-Access $section $query          # opens the login page if needed, then resumes
+            $lockRounds++
+            if ($lockRounds -ge 3) {                # signed in, yet items stay locked: this account cannot open them
+                Write-Host "  Items of $name stay locked after signing in again; stopping this list (run again later to retry)." -ForegroundColor Yellow
+                break
+            }
+            Confirm-Access $section $query          # signs in again (saved login, or in the window), then resumes
             $doneSlugs = Get-DoneSlugs $store
             continue
         }

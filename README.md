@@ -37,7 +37,7 @@ pwsh -File .\run.ps1
    - **Output root**: default the folder that holds `extraction_script` (`<media>`)
 
    Checklists: arrow keys move, Space ticks, A ticks all or none, Enter confirms. The ticked items are listed under the checklist. If you move to an item and press Enter without ticking anything, it asks whether you meant only that item, to add it, or to keep the ticked ones. Single choices: arrow keys and Enter. At the end a summary shows what will run: Enter starts, B goes back to change. Esc cancels.
-2. Chromium opens with its own profile in `%USERPROFILE%\.datainterview-browser`. The first time, or whenever you're signed out, it opens the login page. Sign in there and the run continues by itself.
+2. Chromium opens with its own profile in `%USERPROFILE%\.datainterview-browser`. The first time, or whenever you're signed out, it opens the login page. Sign in there and the run continues by itself. With a saved sign-in (`-SetLogin`, below) it signs in by itself.
 3. Each item's Markdown is written as soon as the item is captured. The list index is refreshed after every item. (On some drives, File Explorer doesn't show new files until you press F5.)
 4. **Press Enter** in the console to stop after the current item. Press Enter again at the end to close the window.
 
@@ -50,6 +50,8 @@ pwsh -File .\run.ps1
 | `-Refresh` | Also visit lists that are already complete, to pick up items added on the site since |
 | `-Rebuild` | Write the Markdown again from the records saved in `extraction_script\data`, without the site or the browser (see below) |
 | `-CheckOnly` | Check the browser connection and sign-in, then exit |
+| `-SetLogin` | Save your email and password for automatic sign-in, then exit (see Saved sign-in) |
+| `-ClearLogin` | Remove the saved sign-in, then exit |
 | `-Port <n>` | DevTools port, default 9227 |
 
 ## What is captured
@@ -166,6 +168,17 @@ Items saved by an older version of the extractor lack the sections added since (
 
 If the browser loses the page, the script reinjects itself, up to 5 times. If the content becomes locked, it checks sign-in again.
 
+An item counts as locked when the site shows its note that the full question, hints and solution are part of Premium, which happens when the session has ended or the account has no access. The run then stops the list at once, signs in again (with the saved sign-in, or by waiting for you in the window), and carries on; locked items are retried. If items are still locked after signing in three times, that list stops, and the run moves on to the next one.
+
+### Saved sign-in
+
+`pwsh -File run.ps1 -SetLogin` asks for your datainterview.com email and password and saves them in `config.json` under `Login`. From then on, whenever the run finds itself signed out, at the start or partway through, it fills in the login form itself.
+
+- The password is encrypted with Windows DPAPI, so only your Windows account on this PC can read it. A copy of `config.json` on another PC or account can't be decrypted; run `-SetLogin` there.
+- `config.json` is not committed to git (`.gitignore`). The picker keeps the saved sign-in when it saves your choices. Full cleanup's Settings part deletes `config.json`, sign-in included.
+- Only email and password accounts work. With Google or GitHub sign-in, a CAPTCHA, or a code check, or after two failed attempts in a run, the run waits for you to sign in in the window, as before.
+- `-ClearLogin` removes it.
+
 ## Cleaning up old runs
 
 Right-click **`cleanup.ps1`** > **Run with PowerShell**, or run `pwsh -File .\cleanup.ps1`.
@@ -187,7 +200,7 @@ Right-click **`cleanup_all.ps1`** > **Run with PowerShell**, or run `pwsh -File 
 |---|---|---|
 | 1 | Markdown output | Every run folder, run index (`<run>.md`) and `all_runs.md` under `Questions` and `Coding`, older-layout run folders too, and list folders left empty; course lesson Markdown and `_index.md` under `Roadmaps` (course PDFs are kept). Saved records are kept, so `run.ps1 -Rebuild` can write it all again in seconds. |
 | 2 | Saved records | `extraction_script\data`: the captured items themselves. After this, every list is extracted from the start again (about 10 seconds per item). |
-| 3 | Settings | `config.json` (picker choices) and `cleanup.json` |
+| 3 | Settings | `config.json` (picker choices and saved sign-in) and `cleanup.json` |
 | 4 | Temp files | `datainterview_*.json` the runner leaves in `%TEMP%` |
 | 5 | Browser profile | `%USERPROFILE%\.datainterview-browser`: signs you out of the site. Only when chosen by number; close the extraction browser first. |
 
@@ -207,6 +220,7 @@ Right-click **`cleanup_all.ps1`** > **Run with PowerShell**, or run `pwsh -File 
 | `course_page.js` | Runs in each lesson page: finds lessons and steps, reveals answers, prepares the page for printing |
 | `roadmaps.psd1` | The roadmaps, their courses and output folder names |
 | `config.ps1` | Interactive picker, saves `config.json` |
+| `login.ps1` | Saved sign-in: `-SetLogin` / `-ClearLogin`, and signing in again when a session ends (loaded by `run.ps1`) |
 | `extract_datainterview.js` | Runs in the page and captures each item. Can also be pasted into the browser Console on a list page |
 | `build_markdown.py` | Converts captured JSON to Markdown. `python build_markdown.py <json> --out <folder>`; also `--index-only`, `--one <record> --name <list>`, `--force` |
 
