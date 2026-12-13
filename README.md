@@ -147,7 +147,7 @@ Courses are saved lesson by lesson, in the same Chromium window and sign-in as e
 ```
 
 - The roadmaps, their courses and the folder names are listed in `roadmaps.psd1`; edit it when a roadmap changes.
-- Lessons are numbered in the order of the lesson sidebar. In courses whose sidebar groups lessons into sections (Product SQL: YouTube, Instagram, OpenAI), the section lessons come first, so they keep the numbers of PDFs made before, and the loose pages (Product SQL's hands-on exercises) are numbered after them.
+- Lessons are numbered in the order of the lesson sidebar (only the sidebar's lesson list is read; links in the lesson text, the breadcrumb and Previous / Next are ignored). In courses whose sidebar groups lessons into sections (Product SQL: YouTube, Instagram, OpenAI), the section lessons come first, so they keep the numbers of PDFs made before, and the loose pages (Product SQL's hands-on exercises) are numbered after them.
 - A lesson is skipped when what you asked for already exists: its PDF and/or its saved record. A PDF counts only if both its number and its title match the lesson: the sidebar title, or else the heading of the lesson page, which is then opened to check. Matches are noted in `extraction_script\data\course_<course>\_meta_pdfs.json`, so later runs skip them without opening the page.
 - Only these saved files decide what is done: marking a lesson complete or incomplete on the site makes no difference, and the run never marks lessons itself. To extract a lesson again, delete its PDF from the course folder and/or its record `extraction_script\data\course_<course>\q_<lesson>.json`; for a whole course, move its PDFs elsewhere and delete `data\course_<course>`.
 - **PDF**: answers behind "Reveal" / "Show answer" buttons are opened first, lazily loaded blocks are scrolled into view, the site's header and sidebar are hidden, long code lines wrap, and wide tables are shrunk to the page (A4). Guided lessons (SQL, Polars, Spark), which show one step at a time, get every step in one PDF.
@@ -155,7 +155,8 @@ Courses are saved lesson by lesson, in the same Chromium window and sign-in as e
 - A short lesson (a few bullets and a diagram) counts as loaded once its text stops changing for 3 seconds.
 - A lesson's video (YouTube or Vimeo) is kept as a link: in the Markdown, and printed under the player in the PDF. A video-only lesson (just the title, the instructor and the video, such as ML System Design's "Design ChatGPT") counts as loaded as soon as the video is there. Lessons saved before video links were added keep their Markdown without them: delete their records to extract them again.
 - Lessons that show the paywall are reported as GATED; after three in a row the course stops, so you can check the sign-in.
-- If a PDF has a lesson's number but another lesson's title (the course's order changed since it was printed), it is left alone and reported as CONFLICT, with no new PDF for that lesson. Move that course's PDFs elsewhere to print it afresh.
+- When the course's order has changed since its files were made, each lesson's PDF and Markdown are renamed to its number now (found by title), its saved record gets the new number and its Markdown is written again; the run lists what it renamed. Earlier versions could read the order wrongly (Knowledge Graphs, Snowflake); the next run of those courses puts their files right.
+- A PDF with a lesson's number but a title that is no lesson of the course is left alone and reported as CONFLICT, with no new PDF for that lesson. Move it elsewhere (or delete it) to print that lesson.
 
 ## Resuming
 

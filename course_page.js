@@ -22,23 +22,31 @@ window.__DICourse = (() => {
   // Courses whose sidebar groups lessons into labelled sections (Product SQL: YouTube / Instagram / OpenAI) also
   // list loose exercise pages first; the section lessons keep their numbers (the order the PDFs were made in)
   // and the loose pages follow them.
+  // Only the lesson lists count: the sidebar (aside, whose labelled sections are those groups) and the course
+  // page's curriculum sections. Other links to the course, such as the breadcrumb, Previous / Next and lessons
+  // mentioned in the lesson's text (itself a labelled section), depend on the page that is open and would
+  // shuffle the order.
+  const CURRICULUM = 'section[aria-label$="curriculum" i]';
   function links(slug) {
     const items = new Map();                 // href -> {title, at}; at = position of its first link inside a section
+    const all = [...document.querySelectorAll(`a[href^="/courses/${slug}/"]`)];
+    const lists = all.filter((a) => a.closest(`aside, ${CURRICULUM}`));
     let pos = 0;
-    for (const a of document.querySelectorAll(`a[href^="/courses/${slug}/"]`)) {
+    for (const a of (lists.length ? lists : all)) {
       const h = a.getAttribute('href').split(/[?#]/)[0];
       if (h.endsWith('/curriculum')) continue;                  // the SQL course lists its overview page
       pos++;
-      const inSection = !!a.closest('section[aria-label]');
+      const sec = a.closest('section[aria-label]');
+      const inSection = !!sec && !!(sec.closest('aside') || sec.matches(CURRICULUM));
       const title = a.innerText.trim().replace(/\s+/g, ' ').replace(/Preview$/, '').trim()
         .replace(/^\d+(?:\s+|(?=[A-Z][a-z]|[A-Z]{2}))/, '').trim();   // "2SQL WHERE" / "3 Joins" -> lesson title
       const it = items.get(h);
       if (!it) items.set(h, { href: h, title, at: inSection ? pos : Infinity });
       else if (inSection && it.at === Infinity) { it.at = pos; it.title = title || it.title; }
     }
-    const all = [...items.values()];
-    const grouped = all.filter((x) => x.at !== Infinity).sort((x, y) => x.at - y.at);
-    const loose = all.filter((x) => x.at === Infinity);
+    const found = [...items.values()];
+    const grouped = found.filter((x) => x.at !== Infinity).sort((x, y) => x.at - y.at);
+    const loose = found.filter((x) => x.at === Infinity);
     return grouped.concat(loose).map((x) => ({ href: x.href, title: x.title }));
   }
 

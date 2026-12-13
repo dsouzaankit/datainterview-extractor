@@ -9,7 +9,9 @@
   Records (for Markdown, resuming and -Rebuild): extraction_script\data\course_<course>\q_<lesson>.json
   A lesson is skipped when what was asked for already exists: its PDF and/or its record. A PDF counts only
   when both its number and its title match the lesson (from the sidebar, else from the opened page); a PDF
-  with the lesson's number but another title is left alone and reported as CONFLICT. Matches are noted in
+  with the lesson's number but another title is left alone and reported as CONFLICT, unless that title is another
+  lesson's: when the course's order has changed, a lesson's PDF and Markdown are renamed to its number now
+  (Repair-LessonNumbers). Matches are noted in
   data\course_<course>\_meta_pdfs.json, so later runs need not open those lessons again. Guided lessons (SQL, Polars, Spark) are opened step by step: every step goes into
   one PDF, and each step is a section of the Markdown.
 #>
@@ -134,6 +136,54 @@ function Update-CourseMarkdown($Job, [string]$Store, [switch]$AllLessons) {
     if ($LASTEXITCODE -ne 0) { Write-Host "  build_markdown.py failed for $(Get-CourseLabel $Job)." -ForegroundColor Red }
 }
 
+# The course's lesson order changed since its files were made (or was misread then): gives each lesson's PDF and
+# Markdown, found by title under another number, the lesson's number now. Files are renamed in two steps, through
+# a temporary name, so lessons can swap numbers; a file whose new name is taken by another file stays as it is
+# (it shows as CONFLICT). Moved lessons' records get the new number and their Markdown is written again (its header
+# says "lesson N of T"). Returns @{ old file name = new file name }.
+function Repair-LessonNumbers([string]$Out, $Lessons, [string[]]$Slugs, [int]$Width, [string]$Store) {
+    $renamed = @{}
+    $files = @(Get-ChildItem -LiteralPath $Out -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.pdf', '.md' -and $_.Name -match '^\d+ - ' })
+    if (-not $files) { return $renamed }
+    $moves = @()
+    for ($i = 0; $i -lt $Lessons.Count; $i++) {
+        $n = $i + 1
+        $num = $n.ToString().PadLeft($Width, '0')
+        $recPath = Join-Path $Store "q_$($Slugs[$i]).json"
+        $rec = $null
+        if (Test-Path -LiteralPath $recPath) { try { $rec = Get-Content -LiteralPath $recPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch {} }
+        # the files are named after the lesson page's title (kept in the record), else the sidebar's
+        $titles = @(@($rec.title, $Lessons[$i].title) | Where-Object { $_ } | ForEach-Object { Get-SafeTitle $_ } | Select-Object -Unique)
+        $mine = @($files | Where-Object { ($_.BaseName -replace '^\d+ - ', '') -in $titles })
+        foreach ($f in $mine) {
+            if ([int]($f.Name -split ' - ')[0] -eq $n) { continue }
+            if ($mine | Where-Object { $_.Extension -eq $f.Extension -and [int]($_.Name -split ' - ')[0] -eq $n }) { continue }   # already there
+            $moves += [pscustomobject]@{ File = $f; To = "$num - $($f.Name -replace '^\d+ - ', '')"; N = $n; Rec = $rec; RecPath = $recPath }
+        }
+    }
+    $from = @{}; foreach ($m in $moves) { $from[$m.File.Name] = $true }
+    $moves = @($moves | Where-Object { -not (Test-Path -LiteralPath (Join-Path $Out $_.To)) -or $from[$_.To] })
+    if (-not $moves) { return $renamed }
+    Write-Host "  The lesson order changed: renumbering $(@($moves | ForEach-Object { $_.RecPath } | Select-Object -Unique).Count) lesson(s)" -ForegroundColor DarkYellow
+    foreach ($m in $moves) {
+        $m | Add-Member -NotePropertyName Tmp -NotePropertyValue ("_renumber_" + [guid]::NewGuid().ToString('N') + $m.File.Extension)
+        Rename-Item -LiteralPath $m.File.FullName -NewName $m.Tmp
+    }
+    foreach ($m in $moves) {
+        Rename-Item -LiteralPath (Join-Path $Out $m.Tmp) -NewName $m.To
+        $renamed[$m.File.Name] = $m.To
+        Write-Host "    $($m.File.Name) -> $($m.To)" -ForegroundColor DarkGray
+    }
+    foreach ($m in @($moves | Where-Object { $_.Rec } | Group-Object RecPath | ForEach-Object { $_.Group[0] })) {
+        $m.Rec.num = $m.N; $m.Rec.total = $Lessons.Count
+        [IO.File]::WriteAllText($m.RecPath, ($m.Rec | ConvertTo-Json -Depth 10 -Compress), $Utf8)
+        if ($moves | Where-Object { $_.RecPath -eq $m.RecPath -and $_.File.Extension -eq '.md' }) {
+            & $Python -I $Converter --lesson $m.RecPath --out $Out | Out-Null
+        }
+    }
+    $renamed
+}
+
 # Exports one course. Returns a results row; sets $script:stopAll when Enter is pressed.
 function Export-Course($Job) {
     $label = Get-CourseLabel $Job
@@ -160,6 +210,7 @@ function Export-Course($Job) {
     [IO.File]::WriteAllText((Join-Path $store '_meta.json'), ([ordered]@{ section = 'course'; course = $Job.Course; total = $total; slugs = $slugs
         lessons = @($lessons | ForEach-Object { [ordered]@{ slug = ($_.href -split '/')[-1]; title = $_.title; href = $_.href } }) } | ConvertTo-Json -Depth 5), $Utf8)
     Write-Host "  $total lessons -> $out"
+    $renamed = Repair-LessonNumbers $out $lessons $slugs $width $store
     $pdfs = Get-LessonPdfs $out
     $pdfMapPath = Join-Path $store '_meta_pdfs.json'          # lesson slug -> its PDF's file name
     $pdfMap = @{}
@@ -167,6 +218,10 @@ function Export-Course($Job) {
         try { (Get-Content $pdfMapPath -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $pdfMap[$_.Name] = $_.Value } } catch {}
     }
     $savePdfMap = { [IO.File]::WriteAllText($pdfMapPath, ([pscustomobject]$pdfMap | ConvertTo-Json -Depth 3), $Utf8) }
+    if ($renamed.Count) {
+        foreach ($k in @($pdfMap.Keys)) { if ($renamed.ContainsKey([string]$pdfMap[$k])) { $pdfMap[$k] = $renamed[[string]$pdfMap[$k]] } }
+        & $savePdfMap
+    }
 
     $done = 0; $problems = @(); $gatedRun = 0
     for ($i = 0; $i -lt $total; $i++) {
@@ -261,7 +316,7 @@ function Export-Course($Job) {
     }
     if ($wantMd) { Update-CourseMarkdown $Job $store }
     if ($problems) { Write-Host "  Not saved: $($problems -join ', '). Run again to retry them." -ForegroundColor Yellow }
-    if ($problems -match 'CONFLICT') { Write-Host "  CONFLICT: the course's lesson order no longer matches the PDFs in $out. Move those PDFs away (or delete them) to print the course afresh." -ForegroundColor Yellow }
+    if ($problems -match 'CONFLICT') { Write-Host "  CONFLICT: those PDFs in $out have a lesson's number but a title that is no lesson of this course. Move them away (or delete them) to print those lessons." -ForegroundColor Yellow }
     $st = if ($script:stopAll) { 'stopped - run again to resume' } elseif ($problems) { 'some not saved - run again to retry' } else { 'complete' }
     [pscustomobject]@{ List = $label; Questions = $total; Saved = $done; Failed = $total - $done; Status = $st }
 }
