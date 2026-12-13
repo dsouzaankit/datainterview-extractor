@@ -243,6 +243,7 @@ Right-click **`cleanup_all.ps1`** > **Run with PowerShell**, or run `pwsh -File 
 | `roadmap_page.js` | Runs in the `/roadmaps` page: opens each roadmap, topic and tab and reads the steps |
 | `roadmaps.psd1` | The roadmaps, their courses and output folder names |
 | `config.ps1` | Interactive picker, saves `config.json` |
+| `common.ps1` | Helpers shared by `run.ps1`, `config.ps1` and the cleanup scripts: output root, run-folder names, finding Python (loaded by them) |
 | `login.ps1` | Saved sign-in: run it to save your login (`-Clear` removes it), and signing in again when a session ends (loaded by `run.ps1`) |
 | `extract_datainterview.js` | Runs in the page and captures each item. Can also be pasted into the browser Console on a list page |
 | `build_markdown.py` | Converts captured JSON to Markdown. `python build_markdown.py <json> --out <folder>`; also `--index-only`, `--one <record> --name <list>`, `--force` |

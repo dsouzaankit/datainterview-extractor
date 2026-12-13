@@ -37,7 +37,8 @@ param(
     [switch]$WhatIf
 )
 $ErrorActionPreference = 'Stop'
-$Interactive = $true; try { $Interactive = -not [Console]::IsInputRedirected } catch { $Interactive = $false }
+. (Join-Path $PSScriptRoot 'common.ps1')    # output root, $GenMarker, $FolderMark, $RunNameRe, Test-Interactive
+$Interactive = Test-Interactive
 function Wait-Close { if ($Interactive) { Write-Host ""; Read-Host 'Press Enter to close' | Out-Null } }
 trap {
     Write-Host ""
@@ -49,26 +50,10 @@ trap {
 $Here       = $PSScriptRoot
 $DataDir    = Join-Path $Here 'data'
 $ProfileDir = Join-Path $env:USERPROFILE '.datainterview-browser'
-$GenMarker  = 'build_markdown.py -->'      # matches the old (_tools/...) and new (extraction_script/...) marks
-$FolderMark = '.datainterview-extract'
-$StampRe    = '^\d{4}-\d\d-\d\d_\d{4}(\d\d)?(_complete)?$'   # _complete: a list's newest full copy
 
 # ---------------------------------------------------------------- output root
-if (-not $OutRoot) {
-    $cfgPath = Join-Path $Here 'config.json'
-    if (Test-Path $cfgPath) {
-        try {
-            $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
-            if ($cfg.OutRoot) { $OutRoot = [string]$cfg.OutRoot }
-            elseif ($cfg.OutDir) {
-                $OutRoot = [string]$cfg.OutDir
-                if ((Split-Path $OutRoot -Leaf) -ieq 'Questions') { $OutRoot = Split-Path $OutRoot -Parent }
-            }
-        } catch {}
-    }
-    if (-not $OutRoot) { $OutRoot = Split-Path $Here -Parent }
-}
-$OutRoot = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($OutRoot))
+$OutRoot = if ($OutRoot) { Resolve-OutDir $OutRoot } else { Get-ConfigOutRoot (Read-ConfigFile) }
+if (-not $OutRoot) { $OutRoot = $DefaultOutRoot }
 
 # ---------------------------------------------------------------- which parts
 $parts = [ordered]@{
@@ -134,15 +119,15 @@ if ($chosen -contains 'Markdown') {
         $base = Join-Path $OutRoot $section
         if (-not (Test-Path $base)) { continue }
         foreach ($f in Get-ChildItem $base -File -Filter '*.md' -Force) {                       # older run indexes <section>\<run>.md
-            if ($f.BaseName -match $StampRe -and (Test-Ours $f.FullName)) { Add-Item 'Markdown' $f.FullName }
+            if ($f.BaseName -match $RunNameRe -and (Test-Ours $f.FullName)) { Add-Item 'Markdown' $f.FullName }
         }
         foreach ($d in Get-ChildItem $base -Directory -Force) {
-            if ($d.Name -match $StampRe) { Add-RunFolder $d; continue }                         # older layout <section>\<run>
+            if ($d.Name -match $RunNameRe) { Add-RunFolder $d; continue }                         # older layout <section>\<run>
             $runDirs = @(Get-ChildItem $d.FullName -Directory -Force -ErrorAction SilentlyContinue |
-                         Where-Object { $_.Name -match $StampRe -and (Test-Path (Join-Path $_.FullName $FolderMark)) })
+                         Where-Object { $_.Name -match $RunNameRe -and (Test-Path (Join-Path $_.FullName $FolderMark)) })
             # only run indexes (<run>.md) and the combined index, and only when these tools wrote them
             $mds = @(Get-ChildItem $d.FullName -File -Filter '*.md' -Force -ErrorAction SilentlyContinue |
-                     Where-Object { ($_.BaseName -match $StampRe -or $_.Name -eq 'all_runs.md') -and (Test-Ours $_.FullName) })
+                     Where-Object { ($_.BaseName -match $RunNameRe -or $_.Name -eq 'all_runs.md') -and (Test-Ours $_.FullName) })
             if (-not ($runDirs -or $mds)) { continue }                                           # not ours (e.g. ign)
             foreach ($r in $runDirs) { Add-RunFolder $r }
             foreach ($m in $mds) { Add-Item 'Markdown' $m.FullName }

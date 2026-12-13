@@ -34,7 +34,7 @@ function Get-OutlineCourse([string]$Course, [string]$RoadmapFolder) {
     $cands = @(foreach ($rm in $CourseCatalog) { foreach ($c in $rm.Courses) { if ($c.Slug -eq $Course) {
         [pscustomobject]@{ Dir = Join-Path (Join-Path (Join-Path $OutRoot 'Roadmaps') $rm.Folder) $c.Folder; Same = ($rm.Folder -eq $RoadmapFolder) } } } })
     $dir = @($cands | Sort-Object { -not $_.Same } | Where-Object { Test-Path -LiteralPath $_.Dir } | Select-Object -First 1).Dir
-    $meta = Join-Path (Get-StoreDir ('course_' + ($Course -replace '[^a-z0-9]+', '_'))) '_meta.json'
+    $meta = Join-Path (Get-StoreDir (Get-CourseStoreKey @{ Course = $Course })) '_meta.json'
     if ($dir) {
         $info = @{ Dir = $dir; Lessons = @{}; Width = 2 }
         if (Test-Path $meta) {
@@ -210,7 +210,7 @@ function Write-OutlinePdf($Rm, [string]$Dir, $CapturedAt) {
     Invoke-Cdp 'Page.setDocumentContent' @{ frameId = $frame; html = (Get-OutlineHtml $Rm $CapturedAt) } | Out-Null
     Start-Sleep -Milliseconds 500
     $path = Join-Path $Dir '_roadmap.pdf'
-    $bytes = Save-LessonPdf $path                       # courses.ps1: A4, prints and checks the file was written in full
+    $null = Save-LessonPdf $path                        # courses.ps1: A4, prints and checks the file was written in full
     $path
 }
 

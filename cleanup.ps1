@@ -39,43 +39,27 @@ trap {
 }
 
 $Here       = $PSScriptRoot
+. (Join-Path $Here 'common.ps1')            # output root, $GenMarker, $FolderMark, $RunNameRe, Get-RunBase, Find-Python
 $StatePath  = Join-Path $Here 'cleanup.json'
-$GenMarker  = 'build_markdown.py -->'      # matches the old (_tools/...) and new (extraction_script/...) marks
-$FolderMark = '.datainterview-extract'
-$StampRe    = '^\d{4}-\d\d-\d\d_\d{4}(\d\d)?(_complete)?$'   # _complete: a list's newest full copy (always kept)
-$Interactive = $true; try { $Interactive = -not [Console]::IsInputRedirected } catch { $Interactive = $false }
+$Interactive = Test-Interactive
 
 function Wait-Close { if ($Interactive) { Write-Host ""; Read-Host 'Press Enter to close' | Out-Null } }
 
 # ---------------------------------------------------------------- output root
-if (-not $OutRoot) {
-    $cfgPath = Join-Path $Here 'config.json'
-    if (Test-Path $cfgPath) {
-        try {
-            $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
-            if ($cfg.OutRoot) { $OutRoot = [string]$cfg.OutRoot }
-            elseif ($cfg.OutDir) {
-                $OutRoot = [string]$cfg.OutDir
-                if ((Split-Path $OutRoot -Leaf) -ieq 'Questions') { $OutRoot = Split-Path $OutRoot -Parent }
-            }
-        } catch {}
-    }
-    if (-not $OutRoot) { $OutRoot = Split-Path $Here -Parent }      # the folder holding extraction_script
-}
-$OutRoot = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($OutRoot))
+$OutRoot = if ($OutRoot) { Resolve-OutDir $OutRoot } else { Get-ConfigOutRoot (Read-ConfigFile) }
+if (-not $OutRoot) { $OutRoot = $DefaultOutRoot }
 Write-Host "Output root: $OutRoot" -ForegroundColor Cyan
 
 # ---------------------------------------------------------------- find run folders
 $lists = [ordered]@{}     # list folder -> its run folders (older layout: <section> -> its <run> folders)
-function Get-RunBase([string]$Name) { $Name -replace '_complete$', '' }
 function Add-Run([IO.DirectoryInfo]$d) { $k = $d.Parent.FullName; if (-not $lists.Contains($k)) { $lists[$k] = @() }; $script:lists[$k] += $d }
 foreach ($section in 'Questions', 'Coding') {
     $base = Join-Path $OutRoot $section
     if (-not (Test-Path $base)) { continue }
     foreach ($d in Get-ChildItem $base -Directory -Force) {
-        if ($d.Name -match $StampRe) { Add-Run $d; continue }                    # older layout: <section>\<run>
+        if ($d.Name -match $RunNameRe) { Add-Run $d; continue }                    # older layout: <section>\<run>
         foreach ($r in Get-ChildItem $d.FullName -Directory -Force -ErrorAction SilentlyContinue |    # <section>\<options>\<run>
-                 Where-Object { $_.Name -match $StampRe -and (Test-Path (Join-Path $_.FullName $FolderMark)) }) { Add-Run $r }
+                 Where-Object { $_.Name -match $RunNameRe -and (Test-Path (Join-Path $_.FullName $FolderMark)) }) { Add-Run $r }
     }
 }
 if (-not $lists.Count) { Write-Host "No run folders found under $OutRoot\Questions or $OutRoot\Coding."; Wait-Close; exit 0 }
@@ -198,7 +182,7 @@ foreach ($r in $remove) {
     } catch { Write-Host " failed: $($_.Exception.Message)" -ForegroundColor Red }
 }
 # combined indexes (<options>\all_runs.md): mark links into removed run folders
-$py = (Get-Command python, py -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+$py = Find-Python
 $conv = Join-Path $Here 'build_markdown.py'
 $touched = @($remove | ForEach-Object { Join-Path (Split-Path $_.Folder -Parent) 'all_runs.md' } | Select-Object -Unique | Where-Object { Test-Path $_ })
 if ($touched -and -not $py) { Write-Host "Python not found: links in all_runs.md files were not updated." -ForegroundColor Yellow }

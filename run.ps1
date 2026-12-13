@@ -66,6 +66,7 @@ $DataDir     = Join-Path $Here 'data'
 $ProfileDir  = Join-Path $env:USERPROFILE '.datainterview-browser'   # kept off K: on purpose
 $OutRoot     = Split-Path $Here -Parent       # default output root: the folder holding extraction_script, Questions and Coding
 $Site        = 'https://www.datainterview.com'
+. (Join-Path $Here 'common.ps1')                # Resolve-OutDir, Get-ConfigOutRoot, Find-Python, run-folder names
 
 function Write-Step($msg) { Write-Host ""; Write-Host "== $msg" -ForegroundColor Cyan }
 function Wait-Enter($msg) { Write-Host ""; Read-Host $msg | Out-Null }
@@ -85,20 +86,9 @@ if ($CheckOnly) {
     $cfg = & (Join-Path $Here 'config.ps1') | Select-Object -Last 1
 }
 # ---- output root: -OutDir, else config.json (OutRoot; older configs had OutDir = ...\Questions), else default
-function Resolve-OutDir([string]$Path) {
-    $p = [Environment]::ExpandEnvironmentVariables($Path.Trim().Trim('"'))
-    if ($p -eq '~' -or $p.StartsWith('~\') -or $p.StartsWith('~/')) { $p = $env:USERPROFILE + $p.Substring(1) }
-    if (-not [IO.Path]::IsPathRooted($p)) { $p = Join-Path $OutRoot $p }
-    $full = [IO.Path]::GetFullPath($p)
-    if ($full.Length -gt 3) { $full = $full.TrimEnd('\') }
-    $full
-}
-if ($OutDir)           { $OutRoot = Resolve-OutDir $OutDir }
-elseif ($cfg.OutRoot)  { $OutRoot = Resolve-OutDir ([string]$cfg.OutRoot) }
-elseif ($cfg.OutDir) {
-    $OutRoot = Resolve-OutDir ([string]$cfg.OutDir)
-    if ((Split-Path $OutRoot -Leaf) -ieq 'Questions') { $OutRoot = Split-Path $OutRoot -Parent }
-}
+$cfgOutRoot = Get-ConfigOutRoot $cfg
+if ($OutDir)         { $OutRoot = Resolve-OutDir $OutDir }
+elseif ($cfgOutRoot) { $OutRoot = $cfgOutRoot }
 if (Test-Path $OutRoot -PathType Leaf) { throw "Output folder is a file: $OutRoot" }
 New-Item -ItemType Directory -Force $OutRoot | Out-Null
 Write-Host "Output root: $OutRoot"
@@ -108,8 +98,6 @@ $CodeLang = if ($null -ne $cfg.CodeLang) { [string]$cfg.CodeLang } else { 'pytho
 $DbLang   = if ($null -ne $cfg.DbLang)   { [string]$cfg.DbLang }   else { 'pandas' }
 
 $sections = @($cfg.Sections | Where-Object { $_ }); if (-not $sections) { $sections = @('questions') }
-# playlist slug from a slug or a playlist address
-function Get-PlaylistSlug([string]$s) { (($s.Trim() -replace '^.*/playlist/', '') -replace '[/?#].*$', '').ToLower() }
 $jobs = @(foreach ($sec in @($sections | Where-Object { $_ -notin 'playlists', 'courses', 'outlines' })) { foreach ($r in @($cfg.Roles)) { foreach ($d in @($cfg.Difficulties)) {
     [pscustomobject]@{ Section = $sec; Role = $r; Difficulty = $d; Playlist = '' } } } })
 if ($sections -contains 'playlists') {
@@ -165,11 +153,7 @@ function Get-OptionName($Job) {
 }
 
 # ======================================================================== python
-$Python = $null
-foreach ($c in 'python', 'py') {
-    $cmd = Get-Command $c -ErrorAction SilentlyContinue
-    if ($cmd) { $Python = $cmd.Source; break }
-}
+$Python = Find-Python
 if (-not $Python) { throw 'Python was not found. Install it from https://www.python.org/ and run again.' }
 
 # ======================================================================== browser
@@ -315,8 +299,6 @@ if (-not $Rebuild) { Connect-Page }
 $extractorSource = Get-Content $Extractor -Raw -Encoding UTF8
 
 # ======================================================================== sign-in / access
-$SignedOutJs = "!!document.querySelector('a[href^=""/signup""], a[href^=""/login""]')"
-
 function Show-Browser { try { Invoke-Cdp 'Page.bringToFront' | Out-Null } catch {} }
 
 # Opens the first question of a list and checks that the full question renders.
@@ -355,10 +337,7 @@ function Invoke-Login {
     while ($true) {
         Start-Sleep -Seconds 2
         $done = $false
-        try {
-            # signed in = back on the site, off the login/signup pages, and no "Sign In"/"Log in" links
-            $done = Invoke-Js "location.hostname.endsWith('datainterview.com') && !/^\/(login|signup)/.test(location.pathname) && document.readyState === 'complete' && !($SignedOutJs)"
-        } catch { try { Connect-Page } catch {} }
+        try { $done = Invoke-Js $SignedInJs } catch { try { Connect-Page } catch {} }
         if ($done) { Start-Sleep -Seconds 2; if (-not (Invoke-Js $SignedOutJs)) { break } }
         if ($canRead -and [Console]::KeyAvailable) {
             $k = [Console]::ReadKey($true)
@@ -447,7 +426,7 @@ function Save-Record([string]$Dir, [string]$Json) {
 }
 
 # Writes the Markdown for one saved question, and refreshes the list's index.
-function Write-QuestionMarkdown([string]$Name, [string]$RecordPath) {
+function Write-QuestionMarkdown([string]$RecordPath) {
     & $Python -I $Converter --one $RecordPath --folder $RunStamp --out $script:ListOut | Out-Null
 }
 function Update-Index([string]$StoreKey, [string]$Dir) {
@@ -470,10 +449,7 @@ function Update-AllRuns([string]$Section, [string]$StoreKey, [string]$Dir, [stri
     if ($LASTEXITCODE -eq 0 -and $idx) { Write-Host "  Combined index: $idx" }
 }
 
-# Run folders are named by their start time (2026-12-13_101458); the newest complete copy of a list also has
-# the suffix _complete, on its folder and its index (<stamp>_complete\, <stamp>_complete.md).
-$RunNameRe = '^\d{4}-\d\d-\d\d_\d{4}(\d\d)?(_complete)?$'
-function Get-RunBase([string]$Name) { $Name -replace '_complete$', '' }
+# Run folders: $RunNameRe and Get-RunBase (common.ps1).
 function Get-RunIndexes([string]$ListOut) {
     @(Get-ChildItem -LiteralPath $ListOut -Filter '*.md' -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -match $RunNameRe })
 }
@@ -588,8 +564,7 @@ function Write-Combined([string]$Name, [string]$Dir, [string]$OutFile = '', $Onl
 }
 
 # Enter in this window = stop after the current question (only when there is a real console).
-$script:canReadKeys = $true
-try { if ([Console]::IsInputRedirected) { $script:canReadKeys = $false } } catch { $script:canReadKeys = $false }
+$script:canReadKeys = Test-Interactive
 function Test-EnterPressed {
     if (-not $script:canReadKeys) { return $false }
     while ([Console]::KeyAvailable) { if ([Console]::ReadKey($true).Key -eq 'Enter') { return $true } }
@@ -673,7 +648,6 @@ foreach ($job in $jobs) {
     $query = Get-ListQuery $job
     $script:ListOut = Join-Path (Get-SectionBase $section) $optName  # holds one folder per run
     $script:RunSlugs = New-Object System.Collections.Generic.List[string]
-    $script:TickArgs = @()
     Write-Step ("Extracting {0}: {1}" -f $(if ($job.Playlist) { 'Coding playlist' } elseif ($section -eq 'coding') { 'Coding' } else { 'Questions' }), $(if ($job.Playlist) { $job.Playlist } else { $name }))
     if ($section -eq 'coding') { Write-Host "  Languages: $(if ($CodeLang) { $CodeLang } else { 'site default' }) (coding), $(if ($DbLang) { $DbLang } else { 'site default' }) (database)" }
 
@@ -747,7 +721,7 @@ foreach ($job in $jobs) {
                 $r = Save-Record $store $json
                 if ($r -and $r.Rec -and $r.Rec.slug -and -not $script:RunSlugs.Contains([string]$r.Rec.slug)) { $script:RunSlugs.Add([string]$r.Rec.slug) }
                 if ($r -and $r.Path) {
-                    Write-QuestionMarkdown $name $r.Path          # the .md appears right away
+                    Write-QuestionMarkdown $r.Path          # the .md appears right away
                     if (-not $r.Rec.error) { $newCount++ }
                     $sinceIndex++
                 }

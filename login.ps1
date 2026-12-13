@@ -18,6 +18,10 @@ param([switch]$Clear)
 if (-not $Here) { $Here = $PSScriptRoot }      # run on its own rather than loaded by run.ps1
 $LoginConfigPath = Join-Path $Here 'config.json'
 $script:AutoLoginFails = 0
+# Signed out = the page shows "Sign In" / "Log in" links. Signed in = back on the site, off the login and
+# signup pages, and no such links.
+$SignedOutJs = "!!document.querySelector('a[href^=""/signup""], a[href^=""/login""]')"
+$SignedInJs  = "location.hostname.endsWith('datainterview.com') && !/^\/(login|signup)/.test(location.pathname) && document.readyState === 'complete' && !($SignedOutJs)"
 
 function Read-ConfigJson {
     if (Test-Path $LoginConfigPath) {
@@ -88,9 +92,7 @@ function Invoke-AutoLogin {
             $t0 = Get-Date
             while (((Get-Date) - $t0).TotalSeconds -lt 30) {
                 Start-Sleep -Seconds 1
-                try {
-                    $signedIn = Invoke-Js "location.hostname.endsWith('datainterview.com') && !/^\/(login|signup)/.test(location.pathname) && document.readyState === 'complete' && !($SignedOutJs)"
-                } catch { try { Connect-Page } catch {} }
+                try { $signedIn = Invoke-Js $SignedInJs } catch { try { Connect-Page } catch {} }
                 if ($signedIn) { Start-Sleep -Seconds 2; $signedIn = -not (Invoke-Js $SignedOutJs); if ($signedIn) { break } }
             }
         }

@@ -22,17 +22,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$ConfigPath     = Join-Path $PSScriptRoot 'config.json'
-$DefaultOutRoot = Split-Path $PSScriptRoot -Parent           # ...\datainterview_media (holds extraction_script, Questions, Coding)
-
-function Resolve-OutDir([string]$Path) {
-    $p = [Environment]::ExpandEnvironmentVariables($Path.Trim().Trim('"'))
-    if ($p -eq '~' -or $p.StartsWith('~\') -or $p.StartsWith('~/')) { $p = $env:USERPROFILE + $p.Substring(1) }
-    if (-not [IO.Path]::IsPathRooted($p)) { $p = Join-Path $DefaultOutRoot $p }
-    $full = [IO.Path]::GetFullPath($p)
-    if ($full.Length -gt 3) { $full = $full.TrimEnd('\') }   # keep "K:\" as is
-    $full
-}
+. (Join-Path $PSScriptRoot 'common.ps1')     # $ConfigJsonPath, $DefaultOutRoot, Resolve-OutDir, Get-PlaylistSlug, Test-Interactive
 
 $Sections = [ordered]@{
     'questions' = 'Questions  (interview questions: question, hints, solution)'
@@ -62,7 +52,6 @@ $KnownPlaylists = [ordered]@{
     'learn-numpy-in-14-days'  = 'Learn NumPy in 14 Days'
     'learn-sql-in-21-days'    = 'Learn SQL in 21 Days'
 }
-function Get-PlaylistSlug([string]$s) { (($s.Trim() -replace '^.*/playlist/', '') -replace '[/?#].*$', '').ToLower() }
 $Roles = [ordered]@{
     'data_engineer'                  = 'Data Engineer'
     'data_scientist'                 = 'Data Scientist'
@@ -109,10 +98,6 @@ $DbLangs = [ordered]@{
 }
 
 function Clear-Screen { try { Clear-Host } catch { Write-Host '' } }
-
-function Test-Interactive {
-    try { return -not [Console]::IsInputRedirected } catch { return $false }
-}
 
 # Multi-select checklist. Returns the ticked keys.
 function Select-Checklist {
@@ -232,10 +217,7 @@ function Select-One {
 }
 
 # ---------------------------------------------------------------- load saved choice
-$saved = $null
-if (Test-Path $ConfigPath) {
-    try { $saved = Get-Content $ConfigPath -Raw | ConvertFrom-Json } catch { $saved = $null }
-}
+$saved = Read-ConfigFile
 function Get-Saved($name, $default) {
     if ($saved -and $null -ne $saved.$name -and "$($saved.$name)" -ne '') { return $saved.$name }
     return $default
@@ -252,12 +234,7 @@ $savedCode = if ($saved -and $null -ne $saved.CodeLang) { [string]$saved.CodeLan
 $savedDb   = if ($saved -and $null -ne $saved.DbLang)   { [string]$saved.DbLang }   else { 'pandas' }
 if ($savedCode -eq '') { $savedCode = 'site' }
 if ($savedDb -eq '')   { $savedDb = 'site' }
-# OutRoot; older configs saved OutDir = the Questions folder itself
-$savedOut = [string](Get-Saved 'OutRoot' '')
-if (-not $savedOut -and $saved -and $saved.OutDir) {
-    $savedOut = [string]$saved.OutDir
-    if ((Split-Path $savedOut -Leaf) -ieq 'Questions') { $savedOut = Split-Path $savedOut -Parent }
-}
+$savedOut = Get-ConfigOutRoot $saved
 if (-not $savedOut) { $savedOut = $DefaultOutRoot }
 
 # ---------------------------------------------------------------- ask
@@ -338,7 +315,7 @@ while ($true) {
         OutRoot      = $outRoot
     }
     if ($saved -and $saved.Login) { $config | Add-Member -NotePropertyName Login -NotePropertyValue $saved.Login }   # run.ps1 -SetLogin
-    $config | ConvertTo-Json | Set-Content -Path $ConfigPath -Encoding UTF8
+    $config | ConvertTo-Json | Set-Content -Path $ConfigJsonPath -Encoding UTF8
 
     Clear-Screen
     Write-Host 'Will extract:' -ForegroundColor Cyan
