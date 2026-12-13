@@ -291,6 +291,29 @@
     && [...p.querySelectorAll('h2,h3,h4,p')].some((h) => /^Solution coming soon/i.test(h.textContent.trim()));
   const extractOne = (item) => (SECTION === 'coding' ? extractCoding(item) : extractQuestion(item));
 
+  // When an item has no solution yet, the site can keep showing the previous item's solution after moving
+  // to it inside the site (the "Solution coming soon" note never appears). True when the solution tab still
+  // shows the solution captured last.
+  const staleSolution = (sameAsLast) => {
+    const p = activePanel();
+    return !!(lastSolution && p && /content-solution$/.test(p.id) && sameAsLast(p));
+  };
+  // Goes to the list page and back to the item, which shows its own solution tab; then opens that tab.
+  async function reopenForSolution(href, num) {
+    console.log('[DI] Solution tab still shows the previous item; opening this one again');
+    await router.push('/' + SECTION);
+    await sleep(1500);
+    await router.push(href);
+    clickTabId('question');
+    await waitFor(() => {
+      const q = activePanel();
+      const h = q && q.querySelector('h1');
+      return h && new RegExp('^0*' + (Number(num) || num) + '\\.').test(h.textContent.trim()) ? q : null;
+    }, 15000);
+    await sleep(1000);
+    clickTabId('solution');
+  }
+
   async function extractQuestion(item) {
     await router.push(item.href);
     clickTabId('question');
@@ -346,8 +369,7 @@
     rec.similar = similarOf(qp);
 
     // solution tab
-    clickTabId('solution');
-    const solHtml = await waitStable(() => {
+    const readQSolution = (timeout) => waitStable(() => {
       const p = activePanel();
       if (!p || !/content-solution$/.test(p.id)) return null;
       if (noSolutionYet(p)) return NO_SOLUTION;
@@ -355,7 +377,13 @@
       if (!prose || prose.textContent.trim().length < 20) return null;
       if (prose.innerHTML === lastSolution) return null;           // still showing previous question
       return prose.innerHTML;
-    });
+    }, timeout);
+    clickTabId('solution');
+    let solHtml = await readQSolution(8000);
+    if (!solHtml) {
+      if (staleSolution((p) => { const pr = p.querySelector('.prose'); return !!pr && pr.innerHTML === lastSolution; })) await reopenForSolution(item.href, item.num);
+      solHtml = await readQSolution();
+    }
     if (solHtml === NO_SOLUTION) { rec.solutionHtml = null; rec.noSolution = 'Solution coming soon'; }
     else if (solHtml) { rec.solutionHtml = solHtml; lastSolution = solHtml; }
     else {
@@ -623,15 +651,20 @@
     }
 
     // solution tab: official code + walkthrough
-    clickTabId('solution');
-    const solHtml = await waitStable(() => {
+    const readCSolution = (timeout) => waitStable(() => {
       const p = activePanel();
       if (!p || !/content-solution$/.test(p.id)) return null;
       if (noSolutionYet(p)) return NO_SOLUTION;
       if (!p.querySelector('.cm-editor .cm-line') && !(p.querySelector('.prose') && p.querySelector('.prose').textContent.trim().length > 20)) return null;
       const html = cleanHtml(p);
       return html === lastSolution ? null : html;
-    });
+    }, timeout);
+    clickTabId('solution');
+    let solHtml = await readCSolution(8000);
+    if (!solHtml) {
+      if (staleSolution((p) => cleanHtml(p) === lastSolution)) await reopenForSolution(location.pathname + location.search, item.num);
+      solHtml = await readCSolution();
+    }
     if (solHtml === NO_SOLUTION) { rec.solutionHtml = null; rec.noSolution = 'Solution coming soon'; }
     else if (solHtml) { rec.solutionHtml = solHtml; lastSolution = solHtml; }
     else {
