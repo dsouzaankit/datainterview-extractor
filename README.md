@@ -153,6 +153,7 @@ Courses are saved lesson by lesson, in the same Chromium window and sign-in as e
 - **PDF**: answers behind "Reveal" / "Show answer" buttons are opened first, lazily loaded blocks are scrolled into view, the site's header and sidebar are hidden, long code lines wrap, and wide tables are shrunk to the page (A4). Guided lessons (SQL, Polars, Spark), which show one step at a time, get every step in one PDF.
 - **Markdown**: the lesson's text, with code blocks and math converted as described above. A guided lesson gets a `## Step N` section per step, plus its lesson notes. Each lesson is saved as a record in `extraction_script\data\course_<course>\`, so `-Rebuild` can write the Markdown again (PDF-only exports keep no records).
 - A short lesson (a few bullets and a diagram) counts as loaded once its text stops changing for 3 seconds.
+- A lesson's video (YouTube or Vimeo) is kept as a link: in the Markdown, and printed under the player in the PDF. A video-only lesson (just the title, the instructor and the video, such as ML System Design's "Design ChatGPT") counts as loaded as soon as the video is there. Lessons saved before video links were added keep their Markdown without them: delete their records to extract them again.
 - Lessons that show the paywall are reported as GATED; after three in a row the course stops, so you can check the sign-in.
 - If a PDF has a lesson's number but another lesson's title (the course's order changed since it was printed), it is left alone and reported as CONFLICT, with no new PDF for that lesson. Move that course's PDFs elsewhere to print it afresh.
 
@@ -238,7 +239,7 @@ Right-click **`cleanup_all.ps1`** > **Run with PowerShell**, or run `pwsh -File 
 | `cleanup_all.ps1` | Full cleanup: Markdown output, saved records, settings, temp files and, if chosen, the browser profile |
 | `run.ps1` | Starts Chromium, checks sign-in, runs the extractor, saves each item, writes the Markdown |
 | `courses.ps1` | Roadmap courses: saves each lesson as PDF and/or Markdown (loaded by `run.ps1`) |
-| `course_page.js` | Runs in each lesson page: finds lessons and steps, reveals answers, prepares the page for printing |
+| `course_page.js` | Runs in each lesson page: finds lessons and steps, reveals answers, keeps video links, prepares the page for printing |
 | `outlines.ps1` | Roadmap outlines: each of your roadmaps as `_roadmap.md` and `_roadmap.pdf` (loaded by `run.ps1`) |
 | `roadmap_page.js` | Runs in the `/roadmaps` page: opens each roadmap, topic and tab and reads the steps |
 | `roadmaps.psd1` | The roadmaps, their courses and output folder names |

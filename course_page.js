@@ -8,7 +8,8 @@
  *   scrollThrough()       scrolls every content box to the bottom and back, so lazy blocks render (async)
  *   steps()               labels of a guided lesson's numbered step buttons (empty for article lessons)
  *   clickStep(i)          opens step i (0-based) of a guided lesson
- *   capture()             {title, html}: the lesson (or current step) as clean HTML for Markdown
+ *   capture()             {title, html}: the lesson (or current step) as clean HTML for Markdown; a lesson video
+ *                         becomes a link (video-only lessons hold little more than the video)
  *   stackSteps(htmls)     puts every step's HTML into the page, one after another, for a single PDF
  *   prepPrint(keepChrome) hides site chrome, wraps code, lets the lesson grow to full height, fits tables
  */
@@ -41,12 +42,25 @@ window.__DICourse = (() => {
     return grouped.concat(loose).map((x) => ({ href: x.href, title: x.title }));
   }
 
+  // Embedded lesson videos (YouTube / Vimeo players), as {src, url}: url is the address to watch it at
+  const videos = () => [...document.querySelectorAll('iframe[src*="youtube"], iframe[src*="youtu.be"], iframe[src*="vimeo"]')]
+    .filter((f) => !f.closest('nav, aside, footer'))
+    .map((f) => {
+      const m = f.src.match(/youtube(?:-nocookie)?\.com\/embed\/([\w-]+)/);
+      return { src: f.src, url: m ? `https://www.youtube.com/watch?v=${m[1]}` : f.src.split('?')[0] };
+    });
+  const videoLinks = () => videos().map((v, i, all) =>
+    `<p><a href="${v.url}">Video${all.length > 1 ? ' ' + (i + 1) : ''}: ${v.url}</a></p>`).join('');
+
   function state(minChars) {
     const r = root(), body = document.body.innerText;
     const chars = r ? r.innerText.length : 0, h1 = !!document.querySelector('h1');
     if (body.includes(GATE)) return { status: 'gated', chars, h1 };
     if (/Loading your progress/.test(body)) return { status: 'loading', chars, h1 };
-    return { status: r && h1 && chars > minChars ? 'ok' : 'wait', chars, h1 };
+    if (r && h1 && chars > minChars) return { status: 'ok', chars, h1 };
+    // a video-only lesson: the title, the instructor's byline and the player
+    if (h1 && videos().length) return { status: 'ok', chars, h1, video: true };
+    return { status: 'wait', chars, h1 };
   }
 
   function reveal() {
@@ -90,7 +104,8 @@ window.__DICourse = (() => {
       return c.innerHTML;
     };
     const notes = document.querySelector('section[aria-label="Lesson reference"]');
-    return { title: title.trim(), html: r ? clean(r) : '', notes: notes && !(r && r.contains(notes)) ? clean(notes) : '' };
+    const html = (r ? clean(r) : '') + videoLinks();      // build_markdown.py drops players: keep each video as a link
+    return { title: title.trim(), html, notes: notes && !(r && r.contains(notes)) ? clean(notes) : '' };
   }
 
   function stackSteps(htmls) {
@@ -139,6 +154,15 @@ td code, th code { overflow-wrap: anywhere !important; word-break: break-all !im
         let top = e;
         while (top.parentElement && top.parentElement !== document.body && (top.parentElement.innerText || '').length < 200) top = top.parentElement;
         top.style.setProperty('display', 'none', 'important');
+      }
+    }
+    // a video cannot play on paper: print its address under the player
+    for (const v of videos()) {
+      const f = [...document.querySelectorAll('iframe')].find((x) => x.src === v.src);
+      if (f && !(f.nextElementSibling && f.nextElementSibling.dataset.diVideo)) {
+        const a = document.createElement('p'); a.dataset.diVideo = '1';
+        a.innerHTML = `<a href="${v.url}">Video: ${v.url}</a>`;
+        f.insertAdjacentElement('afterend', a);
       }
     }
     document.documentElement.classList.remove('dark');
