@@ -687,7 +687,6 @@ foreach ($job in $jobs) {
         Invoke-Js "window.DI_NO_DOWNLOAD = true; window.DI_SKIP = $skipJson; window.DI_REFRESH_LIST = $refreshJs; window.DI_CODING_LANG = { db: '$DbLang', code: '$CodeLang' }; window.__DI_STATE = null; window.__DI_OUT = null; window.__DI_META = null; delete window.DI_CONFIG; delete window.DI_TEST; true" | Out-Null
         Invoke-Js ($extractorSource + "`n;true") | Out-Null
 
-        $last = ''
         $lostSince = $null
         $state = $null
         $fetched = 0
@@ -719,6 +718,12 @@ foreach ($job in $jobs) {
             while ($fetched -lt $n) {
                 $json = Invoke-Js "JSON.stringify(window.__DI_OUT[$fetched])"
                 $r = Save-Record $store $json
+                # one line per finished question: count after it, its title, and any problem
+                if ($r -and $r.Rec -and $r.Rec.slug) {
+                    $line = "  [$($doneSlugs.Count + $fetched + 1)/$($s.total)] #$($r.Rec.num) $($r.Rec.title)"
+                    if ($r.Rec.error) { Write-Host "$line  (failed: $($r.Rec.error))" -ForegroundColor DarkYellow }
+                    else { Write-Host $line }
+                }
                 if ($r -and $r.Rec -and $r.Rec.slug -and -not $script:RunSlugs.Contains([string]$r.Rec.slug)) { $script:RunSlugs.Add([string]$r.Rec.slug) }
                 if ($r -and $r.Path) {
                     Write-QuestionMarkdown $r.Path          # the .md appears right away
@@ -734,14 +739,6 @@ foreach ($job in $jobs) {
             } elseif ($s.phase -eq 'questions' -and $s.total -gt 0) {
                 $pct = [math]::Min(100, [int](100 * ($s.done + $s.errors) / $s.total))
                 Write-Progress -Activity "Extracting $name" -Status ("{0}/{1} saved, {2} failed - {3}" -f $s.done, $s.total, $s.errors, $s.current) -PercentComplete $pct
-                # one line per finished question: count after it, its title, and any problem
-                $key = "$($s.done)/$($s.errors)"
-                if ($s.lastDone -and $key -ne $last) {
-                    $line = "  [$($s.done + $s.errors)/$($s.total)] $($s.lastDone)"
-                    if ($s.message) { Write-Host "$line  (failed: $($s.message))" -ForegroundColor DarkYellow }
-                    else { Write-Host $line }
-                    $last = $key
-                }
             }
             if ($s.finished -and $fetched -ge $n) { break }
         }
