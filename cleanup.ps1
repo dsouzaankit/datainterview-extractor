@@ -1,14 +1,17 @@
 <#
-  cleanup.ps1 - delete old run folders, keeping the newest N runs.
+  cleanup.ps1 - delete old run folders, keeping the newest N runs of each list.
 
   Every run of run.ps1 writes its Markdown into a timestamped folder inside each list's folder:
       <root>\Questions\<options>\<yyyy-MM-dd_HHmmss>\   (+ its index <yyyy-MM-dd_HHmmss>.md beside it)
       <root>\Coding\<options>\<yyyy-MM-dd_HHmmss>\
   (Older runs used <root>\Questions\<yyyy-MM-dd_HHmmss>\<list>\...; those are found too.)
-  All folders with one timestamp count as one run. Each run folder holds only the items captured in that
-  run, so removing it removes the only Markdown copy of them (the records in extraction_script\data stay).
+  Each run folder holds only the items captured in that run, so removing it removes the only Markdown copy
+  of them (the records in extraction_script\data stay). A list's newest complete copy (<stamp>_complete\)
+  holds all of it.
 
-  This script keeps the newest N runs and removes the older run folders, after showing them and asking.
+  This script keeps the newest N run folders of each list, and each list's complete copy, and removes the
+  older run folders, after showing them and asking. (Lists are counted separately: a later run of another
+  list never pushes out a list's newest runs.)
   - Only folders named like a run timestamp are considered.
   - A folder is removed only if everything in it was written by these tools (marker file in each
     list folder, generated index files); anything else makes it skip that folder and say why.
@@ -63,8 +66,9 @@ $OutRoot = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($Out
 Write-Host "Output root: $OutRoot" -ForegroundColor Cyan
 
 # ---------------------------------------------------------------- find run folders
-$runs = @{}     # stamp -> list of folders (a list's <stamp>_complete folder counts as run <stamp>)
-function Add-Run([IO.DirectoryInfo]$d) { $k = $d.Name -replace '_complete$', ''; if (-not $runs.ContainsKey($k)) { $runs[$k] = @() }; $script:runs[$k] += $d }
+$lists = [ordered]@{}     # list folder -> its run folders (older layout: <section> -> its <run> folders)
+function Get-RunBase([string]$Name) { $Name -replace '_complete$', '' }
+function Add-Run([IO.DirectoryInfo]$d) { $k = $d.Parent.FullName; if (-not $lists.Contains($k)) { $lists[$k] = @() }; $script:lists[$k] += $d }
 foreach ($section in 'Questions', 'Coding') {
     $base = Join-Path $OutRoot $section
     if (-not (Test-Path $base)) { continue }
@@ -74,12 +78,13 @@ foreach ($section in 'Questions', 'Coding') {
                  Where-Object { $_.Name -match $StampRe -and (Test-Path (Join-Path $_.FullName $FolderMark)) }) { Add-Run $r }
     }
 }
-$stamps = @($runs.Keys | Sort-Object -Descending)
-if (-not $stamps) { Write-Host "No run folders found under $OutRoot\Questions or $OutRoot\Coding."; Wait-Close; exit 0 }
+if (-not $lists.Count) { Write-Host "No run folders found under $OutRoot\Questions or $OutRoot\Coding."; Wait-Close; exit 0 }
+foreach ($k in @($lists.Keys)) { $lists[$k] = @($lists[$k] | Sort-Object { Get-RunBase $_.Name } -Descending) }   # newest first
+function Get-ListLabel([string]$Path) { $Path.Substring($OutRoot.TrimEnd('\').Length + 1) }
 
 Write-Host ""
-Write-Host "$($stamps.Count) run(s), newest first:"
-foreach ($s in $stamps) { Write-Host ("  {0}   {1}" -f $s, (($runs[$s] | ForEach-Object { $_.Parent.Name }) -join ' + ')) }
+Write-Host "Run folders per list, newest first:"
+foreach ($k in $lists.Keys) { Write-Host ("  {0}  ({1}): {2}" -f (Get-ListLabel $k), $lists[$k].Count, (($lists[$k] | ForEach-Object Name) -join ', ')) }
 
 # ---------------------------------------------------------------- how many to keep
 if ($Keep -lt 0) {
@@ -87,7 +92,7 @@ if ($Keep -lt 0) {
     if (Test-Path $StatePath) { try { $v = (Get-Content $StatePath -Raw | ConvertFrom-Json).Keep; if ($null -ne $v) { $last = [int]$v } } catch {} }
     if ($Interactive) {
         while ($true) {
-            $ans = Read-Host "Keep how many of the newest runs? (Enter = $last)"
+            $ans = Read-Host "Keep how many of the newest runs of each list? (Enter = $last)"
             if (-not $ans.Trim()) { $Keep = $last; break }
             if ($ans.Trim() -match '^\d+$' -and [int]$ans -ge 1) { $Keep = [int]$ans; break }
             Write-Host "  Enter a whole number, 1 or more." -ForegroundColor Yellow
@@ -97,8 +102,8 @@ if ($Keep -lt 0) {
 if ($Keep -lt 1) { throw 'Keep must be at least 1 (the newest run is always kept).' }
 @{ Keep = $Keep } | ConvertTo-Json | Set-Content $StatePath -Encoding UTF8
 
-$old = @($stamps | Select-Object -Skip $Keep)
-if (-not $old) { Write-Host ""; Write-Host "Nothing to remove: $($stamps.Count) run(s), keeping $Keep." -ForegroundColor Green; Wait-Close; exit 0 }
+$old = @(foreach ($k in $lists.Keys) { $lists[$k] | Select-Object -Skip $Keep })
+if (-not $old) { Write-Host ""; Write-Host "Nothing to remove: no list has more than $Keep run(s)." -ForegroundColor Green; Wait-Close; exit 0 }
 
 # ---------------------------------------------------------------- safety check: only our own output
 # Returns '' when every item in the run folder was written by these tools, else the reason it is not.
@@ -123,23 +128,22 @@ function Test-OwnFolder([IO.DirectoryInfo]$Dir) {
 }
 
 $remove = @(); $skipped = @()
-foreach ($s in $old) {
-    foreach ($d in $runs[$s]) {
-        if ($d.Name -like '*_complete') { $skipped += [pscustomobject]@{ Folder = $d.FullName; Reason = "the list's newest complete copy (always kept)" }; continue }
-        $why = Test-OwnFolder $d
-        if ($why) { $skipped += [pscustomobject]@{ Folder = $d.FullName; Reason = $why } }
-        else {
-            $files = @(Get-ChildItem $d.FullName -Recurse -File -Force)
-            $idx = Join-Path $d.Parent.FullName "$($d.Name).md"          # the run's index beside its folder
-            $idx = if ((Test-Path $idx) -and (Select-String -Path $idx -SimpleMatch $GenMarker -Quiet)) { $idx } else { '' }
-            if ($idx) { $files += Get-Item $idx }
-            $remove += [pscustomobject]@{ Run = $s; Index = $idx; Folder = $d.FullName; Files = $files.Count; MB = [Math]::Round((($files | Measure-Object Length -Sum).Sum) / 1MB, 1) }
-        }
+foreach ($d in $old) {
+    if ($d.Name -like '*_complete') { $skipped += [pscustomobject]@{ Folder = $d.FullName; Reason = "the list's newest complete copy (always kept)" }; continue }
+    $why = Test-OwnFolder $d
+    if ($why) { $skipped += [pscustomobject]@{ Folder = $d.FullName; Reason = $why } }
+    else {
+        $files = @(Get-ChildItem $d.FullName -Recurse -File -Force)
+        $idx = Join-Path $d.Parent.FullName "$($d.Name).md"          # the run's index beside its folder
+        $idx = if ((Test-Path $idx) -and (Select-String -Path $idx -SimpleMatch $GenMarker -Quiet)) { $idx } else { '' }
+        if ($idx) { $files += Get-Item $idx }
+        $remove += [pscustomobject]@{ Run = $d.Name; Index = $idx; Folder = $d.FullName; Files = $files.Count; MB = [Math]::Round((($files | Measure-Object Length -Sum).Sum) / 1MB, 1) }
     }
 }
 
 Write-Host ""
-Write-Host "Keeping the newest $Keep run(s): $(($stamps | Select-Object -First $Keep) -join ', ')" -ForegroundColor Green
+Write-Host "Keeping the newest $Keep run(s) of each list:" -ForegroundColor Green
+foreach ($k in $lists.Keys) { Write-Host ("  {0}: {1}" -f (Get-ListLabel $k), (($lists[$k] | Select-Object -First $Keep | ForEach-Object Name) -join ', ')) -ForegroundColor Green }
 if ($skipped) {
     Write-Host ""
     Write-Host "Left alone (complete copies, or folders holding files these tools did not write):" -ForegroundColor Yellow
