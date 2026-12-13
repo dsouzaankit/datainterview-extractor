@@ -78,25 +78,32 @@
   const fail = (msg) => { window.__DI_STATE = { phase: 'failed', finished: true, message: msg }; console.error('[DI] ' + msg); };
   if (!router) { fail('Run this on a datainterview.com page (Next.js router not found).'); return; }
 
+  // Waits count only time the page is responsive: a very large problem can freeze the page for 10-30 s
+  // while it renders, and that should not use up the wait before the content is even checked.
+  function waitClock() {
+    let used = 0, prev = Date.now();
+    return (step) => { const now = Date.now(); used += Math.min(now - prev, step + 1000); prev = now; return used; };
+  }
+
   async function waitFor(fn, timeout = CONFIG.timeoutMs, step = 300) {
-    const t0 = Date.now();
-    while (Date.now() - t0 < timeout) {
+    const elapsed = waitClock();
+    do {
       try { const v = fn(); if (v) return v; } catch (_) {}
       await sleep(step);
-    }
-    return null;
+    } while (elapsed(step) < timeout);
+    try { return fn() || null; } catch (_) { return null; }
   }
 
   // Wait until fn() returns the same non-empty string twice in a row (content settled).
   async function waitStable(fn, timeout = CONFIG.timeoutMs) {
     let last = null;
-    const t0 = Date.now();
-    while (Date.now() - t0 < timeout) {
+    const elapsed = waitClock();
+    do {
       let v = null; try { v = fn(); } catch (_) {}
       if (v && v === last) return v;
       last = v;
       await sleep(700);
-    }
+    } while (elapsed(700) < timeout);
     return last || null;
   }
 
