@@ -625,7 +625,7 @@ def build(json_path: Path, out: Path, force: bool, index_only: bool = False, tic
 
 
 ALL_RUNS = "all_runs.md"
-RUN_RE = re.compile(r"^\d{4}-\d\d-\d\d_\d{4}(\d\d)?$")
+RUN_RE = re.compile(r"^\d{4}-\d\d-\d\d_\d{4}(\d\d)?(_complete)?$")   # _complete: the newest full copy of the list
 
 
 def build_all_runs(json_path: Path, out: Path, search: list | None = None) -> Path:

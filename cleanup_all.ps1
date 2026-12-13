@@ -51,7 +51,7 @@ $DataDir    = Join-Path $Here 'data'
 $ProfileDir = Join-Path $env:USERPROFILE '.datainterview-browser'
 $GenMarker  = 'build_markdown.py -->'      # matches the old (_tools/...) and new (extraction_script/...) marks
 $FolderMark = '.datainterview-extract'
-$StampRe    = '^\d{4}-\d\d-\d\d_\d{4}(\d\d)?$'
+$StampRe    = '^\d{4}-\d\d-\d\d_\d{4}(\d\d)?(_complete)?$'   # _complete: a list's newest full copy
 
 # ---------------------------------------------------------------- output root
 if (-not $OutRoot) {

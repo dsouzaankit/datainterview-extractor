@@ -470,12 +470,60 @@ function Update-AllRuns([string]$Section, [string]$StoreKey, [string]$Dir, [stri
     if ($LASTEXITCODE -eq 0 -and $idx) { Write-Host "  Combined index: $idx" }
 }
 
-# True when a list's items are spread over several run folders and no folder holds the whole list yet
+# Run folders are named by their start time (2026-12-13_101458); the newest complete copy of a list also has
+# the suffix _complete, on its folder and its index (<stamp>_complete\, <stamp>_complete.md).
+$RunNameRe = '^\d{4}-\d\d-\d\d_\d{4}(\d\d)?(_complete)?$'
+function Get-RunBase([string]$Name) { $Name -replace '_complete$', '' }
+function Get-RunIndexes([string]$ListOut) {
+    @(Get-ChildItem -LiteralPath $ListOut -Filter '*.md' -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -match $RunNameRe })
+}
+function Test-CompleteIndex($File) { (Get-Content -LiteralPath $File.FullName -TotalCount 1 -Encoding UTF8 -ErrorAction SilentlyContinue) -match ' · complete ' }
+
+# True when the list's items are spread over several run folders and the newest run folder is not a complete
+# copy (none was made yet, or a later run, e.g. with -Refresh, captured items the last complete copy lacks).
 function Test-NeedsComplete([string]$ListOut) {
-    $idx = @(Get-ChildItem $ListOut -Filter '*.md' -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -match '^\d{4}-\d\d-\d\d_\d{4}(\d\d)?$' })
+    $idx = Get-RunIndexes $ListOut
     if ($idx.Count -lt 2) { return $false }
-    foreach ($f in $idx) { if ((Get-Content $f.FullName -TotalCount 1 -Encoding UTF8 -ErrorAction SilentlyContinue) -match ' · complete ') { return $false } }
+    $newest = $idx | Sort-Object { Get-RunBase $_.BaseName } -Descending | Select-Object -First 1
+    -not (Test-CompleteIndex $newest)
+}
+
+# Renames a run folder and its index, and points the index's links at the new folder name.
+function Rename-RunFolder([string]$ListOut, [string]$From, [string]$To) {
+    $src = Join-Path $ListOut $From
+    if (-not (Test-Path -LiteralPath $src -PathType Container) -or (Test-Path -LiteralPath (Join-Path $ListOut $To))) { return $false }
+    Rename-Item -LiteralPath $src -NewName $To
+    $idx = Join-Path $ListOut "$From.md"
+    if (Test-Path -LiteralPath $idx) {
+        $text = [IO.File]::ReadAllText($idx, $Utf8).Replace("]($From/", "]($To/")
+        $new = Join-Path $ListOut "$To.md"
+        Remove-Item -LiteralPath $new -ErrorAction SilentlyContinue
+        [IO.File]::WriteAllText($new, $text, $Utf8)
+        if ((Get-Item -LiteralPath $new).Length -gt 0) { Remove-Item -LiteralPath $idx }
+    }
     $true
+}
+
+# Gives the newest complete copy of the list the _complete suffix and takes it off any older one, so exactly
+# one folder per list has it. Returns $true when something was renamed (all_runs.md then needs refreshing).
+function Update-CompleteSuffix([string]$ListOut) {
+    $complete = @(Get-RunIndexes $ListOut | Where-Object { (Test-CompleteIndex $_) -and (Test-Path -LiteralPath (Join-Path $ListOut $_.BaseName) -PathType Container) })
+    if (-not $complete) { return $false }
+    $latest = $complete | Sort-Object { Get-RunBase $_.BaseName } -Descending | Select-Object -First 1
+    $changed = $false
+    foreach ($f in $complete) {
+        if ($f.FullName -ne $latest.FullName -and $f.BaseName -like '*_complete') {
+            if (Rename-RunFolder $ListOut $f.BaseName (Get-RunBase $f.BaseName)) { $changed = $true }
+        }
+    }
+    if ($latest.BaseName -notlike '*_complete') {
+        $to = "$($latest.BaseName)_complete"
+        if (Rename-RunFolder $ListOut $latest.BaseName $to) {
+            Write-Host "  Newest complete copy: $ListOut\$to" -ForegroundColor Green
+            $changed = $true
+        }
+    }
+    $changed
 }
 # A complete list whose items came from several runs: writes every item into this run's folder (index marked
 # "complete"), keeping the boxes ticked so far, and points all_runs.md at it.
@@ -485,7 +533,8 @@ function Write-CompleteFolder([string]$Section, [string]$StoreKey, [string]$Dir,
     if (Test-Path $all) { $ticks = @('--ticks-from', $all) }
     & $Python -I $Converter (Write-Combined $StoreKey $Dir $json) --out $script:ListOut --folder $RunStamp --complete-note @ticks | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host '  build_markdown.py failed writing the complete folder.' -ForegroundColor Red; return }
-    Write-Host "  The list is complete over several runs: all of it is now in $script:ListOut\$RunStamp" -ForegroundColor Green
+    Write-Host "  The list is complete over several runs: all of it is now in one folder." -ForegroundColor Green
+    $null = Update-CompleteSuffix $script:ListOut          # this run's folder becomes <stamp>_complete
     Update-AllRuns $Section $StoreKey $Dir $ListName
 }
 
@@ -644,6 +693,7 @@ foreach ($job in $jobs) {
             Write-Host "  Their Markdown is in the run folders under $script:ListOut"
             Update-AllRuns $section $storeKey $store $name
             if (Test-NeedsComplete $script:ListOut) { Write-CompleteFolder $section $storeKey $store $name }
+            elseif (Update-CompleteSuffix $script:ListOut) { Update-AllRuns $section $storeKey $store $name }   # e.g. a complete copy made before the suffix
             $results += [pscustomobject]@{ List = "$section/$optName"; Questions = $meta.total; Saved = $meta.total; Failed = 0; Status = 'already complete' }
             continue
         }
@@ -757,6 +807,7 @@ foreach ($job in $jobs) {
     $total = if (Test-Path $metaPath) { (Get-Content $metaPath -Raw | ConvertFrom-Json).total } else { $s.total }
     $status = if ($stopAll) { 'stopped - run again to resume' } elseif ($saved -lt $total) { 'some failed - run again to retry' } else { 'complete' }
     if ($status -eq 'complete' -and $total -gt 0 -and (Test-NeedsComplete $script:ListOut)) { Write-CompleteFolder $section $storeKey $store $name }
+    elseif (Update-CompleteSuffix $script:ListOut) { Update-AllRuns $section $storeKey $store $name }
     $results += [pscustomobject]@{ List = "$section/$optName"; Questions = $total; Saved = $saved; Failed = $total - $saved; Status = $status }
 }
 

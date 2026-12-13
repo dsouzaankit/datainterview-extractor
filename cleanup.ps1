@@ -39,7 +39,7 @@ $Here       = $PSScriptRoot
 $StatePath  = Join-Path $Here 'cleanup.json'
 $GenMarker  = 'build_markdown.py -->'      # matches the old (_tools/...) and new (extraction_script/...) marks
 $FolderMark = '.datainterview-extract'
-$StampRe    = '^\d{4}-\d\d-\d\d_\d{4}(\d\d)?$'
+$StampRe    = '^\d{4}-\d\d-\d\d_\d{4}(\d\d)?(_complete)?$'   # _complete: a list's newest full copy (always kept)
 $Interactive = $true; try { $Interactive = -not [Console]::IsInputRedirected } catch { $Interactive = $false }
 
 function Wait-Close { if ($Interactive) { Write-Host ""; Read-Host 'Press Enter to close' | Out-Null } }
@@ -63,8 +63,8 @@ $OutRoot = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($Out
 Write-Host "Output root: $OutRoot" -ForegroundColor Cyan
 
 # ---------------------------------------------------------------- find run folders
-$runs = @{}     # stamp -> list of folders
-function Add-Run([IO.DirectoryInfo]$d) { if (-not $runs.ContainsKey($d.Name)) { $runs[$d.Name] = @() }; $script:runs[$d.Name] += $d }
+$runs = @{}     # stamp -> list of folders (a list's <stamp>_complete folder counts as run <stamp>)
+function Add-Run([IO.DirectoryInfo]$d) { $k = $d.Name -replace '_complete$', ''; if (-not $runs.ContainsKey($k)) { $runs[$k] = @() }; $script:runs[$k] += $d }
 foreach ($section in 'Questions', 'Coding') {
     $base = Join-Path $OutRoot $section
     if (-not (Test-Path $base)) { continue }
@@ -125,6 +125,7 @@ function Test-OwnFolder([IO.DirectoryInfo]$Dir) {
 $remove = @(); $skipped = @()
 foreach ($s in $old) {
     foreach ($d in $runs[$s]) {
+        if ($d.Name -like '*_complete') { $skipped += [pscustomobject]@{ Folder = $d.FullName; Reason = "the list's newest complete copy (always kept)" }; continue }
         $why = Test-OwnFolder $d
         if ($why) { $skipped += [pscustomobject]@{ Folder = $d.FullName; Reason = $why } }
         else {
@@ -141,7 +142,7 @@ Write-Host ""
 Write-Host "Keeping the newest $Keep run(s): $(($stamps | Select-Object -First $Keep) -join ', ')" -ForegroundColor Green
 if ($skipped) {
     Write-Host ""
-    Write-Host "Left alone (contain files these tools did not write):" -ForegroundColor Yellow
+    Write-Host "Left alone (complete copies, or folders holding files these tools did not write):" -ForegroundColor Yellow
     foreach ($x in $skipped) { Write-Host "  $($x.Folder)  - $($x.Reason)" -ForegroundColor Yellow }
 }
 if (-not $remove) { Write-Host ""; Write-Host 'Nothing removable.'; Wait-Close; exit 0 }
