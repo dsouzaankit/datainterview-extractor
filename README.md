@@ -194,7 +194,7 @@ Right-click **`cleanup.ps1`** > **Run with PowerShell**, or run `pwsh -File .\cl
 - Each run folder holds the only Markdown copy of the items that run captured, so removing an old run removes those items' Markdown (their records in `extraction_script\data` are kept). A run's index file is removed with its folder. In the list's `all_runs.md`, links into removed folders are turned into plain text marked "Markdown removed with its run folder". A list folder left completely empty is removed too.
 - A list's newest complete copy (`<run>_complete`) is never removed, however few runs you keep; it is listed as left alone. With `-Keep 1`, a finished list is left with its newest run and its complete copy (one folder, when the complete copy is the newest run).
 - Only folders named like a run timestamp are considered. A run folder holding anything these tools didn't write is left alone, and the reason is shown.
-- The saved records in `extraction_script\data` are never touched, so resuming still works.
+- The saved records in `extraction_script\data` are never touched, so resuming still works. If a run folder was removed by mistake, `run.ps1 -Rebuild` writes the Markdown of the chosen lists again from those records (into a new run folder marked "rebuilt"), in seconds and without the site.
 - Options: `-Keep N`, `-WhatIf` (preview only), `-Yes` (no confirmation), `-Permanent` (delete instead of the Recycle Bin; cannot be undone), `-OutRoot <folder>`.
 
 ## Roadmap outlines
