@@ -460,7 +460,7 @@ function Test-CompleteIndex($File) { (Get-Content -LiteralPath $File.FullName -T
 function Test-NeedsComplete([string]$ListOut) {
     $idx = Get-RunIndexes $ListOut
     if ($idx.Count -lt 2) { return $false }
-    $newest = $idx | Sort-Object { Get-RunBase $_.BaseName } -Descending | Select-Object -First 1
+    $newest = $idx | Sort-Object { Get-RunBase $_.BaseName }, { $_.BaseName -like '*_complete' } -Descending | Select-Object -First 1
     -not (Test-CompleteIndex $newest)
 }
 
@@ -501,16 +501,18 @@ function Update-CompleteSuffix([string]$ListOut) {
     }
     $changed
 }
-# A complete list whose items came from several runs: writes every item into this run's folder (index marked
-# "complete"), keeping the boxes ticked so far, and points all_runs.md at it.
+# A complete list whose items came from several runs: writes every item into a new folder <run>_complete beside
+# this run's own folder (index marked "complete"), keeping the boxes ticked so far, and points all_runs.md at it.
+# It is written under its final name: renaming a folder just after writing hundreds of files into it splits it
+# on cloud-mounted drives (rclone keeps uploading files still queued to the old name).
 function Write-CompleteFolder([string]$Section, [string]$StoreKey, [string]$Dir, [string]$ListName) {
     $json = Join-Path ([IO.Path]::GetTempPath()) "datainterview_complete_$StoreKey.json"
     $ticks = @(); $all = Join-Path $script:ListOut 'all_runs.md'
     if (Test-Path $all) { $ticks = @('--ticks-from', $all) }
-    & $Python -I $Converter (Write-Combined $StoreKey $Dir $json) --out $script:ListOut --folder $RunStamp --complete-note @ticks | Out-Null
+    & $Python -I $Converter (Write-Combined $StoreKey $Dir $json) --out $script:ListOut --folder "$($RunStamp)_complete" --complete-note @ticks | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host '  build_markdown.py failed writing the complete folder.' -ForegroundColor Red; return }
     Write-Host "  The list is complete over several runs: all of it is now in one folder." -ForegroundColor Green
-    $null = Update-CompleteSuffix $script:ListOut          # this run's folder becomes <stamp>_complete
+    $null = Update-CompleteSuffix $script:ListOut          # an older complete copy gets its plain name back
     Update-AllRuns $Section $StoreKey $Dir $ListName
 }
 

@@ -578,6 +578,7 @@ def build(json_path: Path, out: Path, force: bool, index_only: bool = False, tic
              f"{len(qs)} of {data.get('total', len(qs))} questions captured"
              + (f"; {len(missing_sol)} without a solution." if missing_sol else "."), ""]
     if complete:
+        name = re.sub(r"_complete$", "", name)   # the run that finished the list
         lines[0] += f" · complete {name}"
         lines += [f"Every item of this list, gathered over several runs and written together when run `{name}` "
                   f"finished the list. The earlier run folders beside it hold the same items as each run captured them.", ""]
