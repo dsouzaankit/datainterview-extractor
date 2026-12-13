@@ -187,12 +187,12 @@ An item counts as locked when the site shows its note that the full question, hi
 
 Right-click **`cleanup.ps1`** > **Run with PowerShell**, or run `pwsh -File .\cleanup.ps1`.
 
-1. It lists the run folders under `<root>\Questions\<options>\` and `<root>\Coding\<options>\` (and older-layout ones directly under `Questions\` and `Coding\`), newest first. All folders with the same timestamp count as one run.
-2. It asks how many of the newest runs to keep. Enter keeps the last answer, 3 the first time.
+1. It lists the run folders under `<root>\Questions\<options>\` and `<root>\Coding\<options>\` (and older-layout ones directly under `Questions\` and `Coding\`), newest first, list by list.
+2. It asks how many of the newest runs **of each list** to keep. Enter keeps the last answer, 3 the first time. Lists are counted separately, so running one list later never pushes out another list's newest runs.
 3. It shows the folders it would remove, with file counts and sizes, and removes them only after you type Y. They go to the Recycle Bin, except on drives that have none: network and removable drives (such as a mapped cloud drive). There they are deleted permanently, and the script says so before asking.
 
 - Each run folder holds the only Markdown copy of the items that run captured, so removing an old run removes those items' Markdown (their records in `extraction_script\data` are kept). A run's index file is removed with its folder. In the list's `all_runs.md`, links into removed folders are turned into plain text marked "Markdown removed with its run folder". A list folder left completely empty is removed too.
-- A list's newest complete copy (`<run>_complete`) is never removed, however few runs you keep; it is listed as left alone.
+- A list's newest complete copy (`<run>_complete`) is never removed, however few runs you keep; it is listed as left alone. With `-Keep 1`, a finished list is left with its newest run and its complete copy (one folder, when the complete copy is the newest run).
 - Only folders named like a run timestamp are considered. A run folder holding anything these tools didn't write is left alone, and the reason is shown.
 - The saved records in `extraction_script\data` are never touched, so resuming still works.
 - Options: `-Keep N`, `-WhatIf` (preview only), `-Yes` (no confirmation), `-Permanent` (delete instead of the Recycle Bin; cannot be undone), `-OutRoot <folder>`.
