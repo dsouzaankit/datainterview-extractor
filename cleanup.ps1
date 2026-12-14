@@ -63,7 +63,7 @@ foreach ($section in 'Questions', 'Coding') {
     }
 }
 if (-not $lists.Count) { Write-Host "No run folders found under $OutRoot\Questions or $OutRoot\Coding."; Wait-Close; exit 0 }
-foreach ($k in @($lists.Keys)) { $lists[$k] = @($lists[$k] | Sort-Object { Get-RunBase $_.Name } -Descending) }   # newest first
+foreach ($k in @($lists.Keys)) { $lists[$k] = @($lists[$k] | Sort-Object { Get-RunBase $_.Name }, { $_.Name -like '*_complete' } -Descending) }   # newest first; a run's complete copy before its own folder
 function Get-ListLabel([string]$Path) { $Path.Substring($OutRoot.TrimEnd('\').Length + 1) }
 
 Write-Host ""
@@ -73,7 +73,7 @@ foreach ($k in $lists.Keys) { Write-Host ("  {0}  ({1}): {2}" -f (Get-ListLabel 
 # ---------------------------------------------------------------- how many to keep
 if ($Keep -lt 0) {
     $last = 3
-    if (Test-Path $StatePath) { try { $v = (Get-Content $StatePath -Raw | ConvertFrom-Json).Keep; if ($null -ne $v) { $last = [int]$v } } catch {} }
+    if (Test-Path $StatePath) { try { $v = (Read-JsonFile $StatePath).Keep; if ($null -ne $v) { $last = [int]$v } } catch {} }
     if ($Interactive) {
         while ($true) {
             $ans = Read-Host "Keep how many of the newest runs of each list? (Enter = $last)"
