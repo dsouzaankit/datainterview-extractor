@@ -239,35 +239,50 @@ function Connect-Page {
     if ($script:ws) { try { $script:ws.Dispose() } catch {} }
     $script:ws = New-Object System.Net.WebSockets.ClientWebSocket
     $script:ws.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(20)
-    $script:ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
+    $null = $script:ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait(15000)
+    if ($script:ws.State -ne [System.Net.WebSockets.WebSocketState]::Open) { throw 'Could not connect to the browser page.' }
     try { Invoke-Cdp 'Emulation.setFocusEmulationEnabled' @{ enabled = $true } | Out-Null } catch {}   # page acts as focused
 }
 
-function Receive-Message {
+# Gives up after $TimeoutSec: a connection dropped while the PC slept never answers, and waiting for it hung
+# a run overnight. The longest normal calls (a big lesson's PDF, scrolling a long lesson) take well under this.
+function Receive-Message([int]$TimeoutSec = 300) {
     $buffer = New-Object byte[] 1048576
     $ms = New-Object System.IO.MemoryStream
+    $cts = New-Object Threading.CancellationTokenSource ([TimeSpan]::FromSeconds($TimeoutSec))
     do {
         $seg = New-Object System.ArraySegment[byte] -ArgumentList (, $buffer)
-        $res = $script:ws.ReceiveAsync($seg, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
+        try { $res = $script:ws.ReceiveAsync($seg, $cts.Token).GetAwaiter().GetResult() }
+        catch [OperationCanceledException] { throw "The browser did not answer for $TimeoutSec s." }
         if ($res.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) { throw 'Browser connection closed.' }
         $ms.Write($buffer, 0, $res.Count)
     } while (-not $res.EndOfMessage)
     [Text.Encoding]::UTF8.GetString($ms.ToArray())
 }
 
+# Sends one DevTools command and returns its result. If the connection is lost (e.g. the PC slept) or the
+# browser stops answering, connects to the page again and sends the command once more.
 function Invoke-Cdp([string]$Method, [hashtable]$Params = @{}) {
-    $script:msgId++
-    $id = $script:msgId
-    $json = @{ id = $id; method = $Method; params = $Params } | ConvertTo-Json -Depth 10 -Compress
-    $bytes = [Text.Encoding]::UTF8.GetBytes($json)
-    $seg = New-Object System.ArraySegment[byte] -ArgumentList (, $bytes)
-    $script:ws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
-    while ($true) {
-        $msg = Receive-Message | ConvertFrom-Json
-        if ($msg.id -eq $id) {
-            if ($msg.error) { throw "DevTools error: $($msg.error.message)" }
-            return $msg.result
+    for ($try = 1; ; $try++) {
+        $script:msgId++
+        $id = $script:msgId
+        $json = @{ id = $id; method = $Method; params = $Params } | ConvertTo-Json -Depth 10 -Compress
+        $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+        $seg = New-Object System.ArraySegment[byte] -ArgumentList (, $bytes)
+        $msg = $null
+        try {
+            if ($script:ws.State -ne [System.Net.WebSockets.WebSocketState]::Open) { throw 'Browser connection closed.' }
+            $script:ws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
+            do { $msg = Receive-Message | ConvertFrom-Json } while ($msg.id -ne $id)
+        } catch {
+            if ($try -ge 2) { throw }
+            Write-Host "  Lost the connection to the browser ($($_.Exception.Message)); reconnecting..." -ForegroundColor DarkYellow
+            Start-Sleep -Seconds 3
+            Connect-Page
+            continue
         }
+        if ($msg.error) { throw "DevTools error: $($msg.error.message)" }   # the browser answered with an error
+        return $msg.result
     }
 }
 
@@ -295,7 +310,15 @@ function Open-Url([string]$Url) {
     }
 }
 
-if (-not $Rebuild) { Connect-Page }
+if (-not $Rebuild) {
+    Connect-Page
+    # Keep the PC from going to sleep on its own while this window runs (closing the lid or choosing Sleep still
+    # works); Windows drops the request when the script ends. A run that is interrupted anyway reconnects.
+    try {
+        Add-Type -Namespace DI -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);'
+        $null = [DI.Power]::SetThreadExecutionState([uint32]'0x80000001')     # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    } catch {}
+}
 $extractorSource = Get-Content $Extractor -Raw -Encoding UTF8
 
 # ======================================================================== sign-in / access

@@ -40,6 +40,7 @@ pwsh -File .\run.ps1
 2. Chromium opens with its own profile in `%USERPROFILE%\.datainterview-browser`. The first time, or whenever you're signed out, it opens the login page. Sign in there and the run continues by itself. With a saved sign-in (`-SetLogin`, below) it signs in by itself.
 3. Each item's Markdown is written as soon as the item is captured. The list index is refreshed after every item. (On some drives, File Explorer doesn't show new files until you press F5.)
 4. **Press Enter** in the console to stop after the current item. Press Enter again at the end to close the window.
+   While a run is going, the PC won't go to sleep on its own (closing the lid or choosing Sleep still works). If the connection to the browser is lost anyway, e.g. after sleep, or the browser stops answering for 5 minutes, the run reconnects and carries on instead of waiting forever.
 
 ## Options (`run.ps1`)
 
