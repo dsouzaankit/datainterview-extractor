@@ -472,6 +472,19 @@ function Update-AllRuns([string]$Section, [string]$StoreKey, [string]$Dir, [stri
     if ($LASTEXITCODE -eq 0 -and $idx) { Write-Host "  Combined index: $idx" }
 }
 
+# True when all_runs.md needs no refresh: it is newer than every saved record and run index of the list, and
+# every run folder it links to still exists. Rebuilding it reads every record, which is slow on cloud drives.
+function Test-AllRunsCurrent([string]$Dir) {
+    $all = Get-Item -LiteralPath (Join-Path $script:ListOut 'all_runs.md') -ErrorAction SilentlyContinue
+    if (-not $all) { return $false }
+    $newest = @(Get-ChildItem -LiteralPath $Dir -File -Filter '*.json' -ErrorAction SilentlyContinue) + @(Get-RunIndexes $script:ListOut) |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    if ($newest -and $newest.LastWriteTimeUtc -gt $all.LastWriteTimeUtc) { return $false }
+    $runs = [regex]::Matches([IO.File]::ReadAllText($all.FullName, $Utf8), '· run (\S+) ·') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+    foreach ($r in $runs) { if (-not (Test-Path -LiteralPath (Join-Path $script:ListOut $r) -PathType Container)) { return $false } }
+    $true
+}
+
 # Run folders: $RunNameRe and Get-RunBase (common.ps1).
 function Get-RunIndexes([string]$ListOut) {
     @(Get-ChildItem -LiteralPath $ListOut -Filter '*.md' -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -match $RunNameRe })
@@ -690,7 +703,7 @@ foreach ($job in $jobs) {
         if ($meta.slugs -and $missing.Count -eq 0) {
             Write-Host "  All $($meta.total) questions already saved - skipping (use -Refresh to check for new ones)." -ForegroundColor Green
             Write-Host "  Their Markdown is in the run folders under $script:ListOut"
-            Update-AllRuns $section $storeKey $store $name
+            if (-not (Test-AllRunsCurrent $store)) { Update-AllRuns $section $storeKey $store $name }
             if (Test-NeedsComplete $script:ListOut) { Write-CompleteFolder $section $storeKey $store $name }
             elseif (Update-CompleteSuffix $script:ListOut) { Update-AllRuns $section $storeKey $store $name }   # e.g. a complete copy made before the suffix
             $results += [pscustomobject]@{ List = "$section/$optName"; Questions = $meta.total; Saved = $meta.total; Failed = 0; Status = 'already complete' }
