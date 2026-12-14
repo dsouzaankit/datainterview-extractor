@@ -491,11 +491,13 @@ function Get-RunIndexes([string]$ListOut) {
 }
 function Test-CompleteIndex($File) { (Get-Content -LiteralPath $File.FullName -TotalCount 1 -Encoding UTF8 -ErrorAction SilentlyContinue) -match ' · complete ' }
 
-# True when the list's items are spread over several run folders and the newest run folder is not a complete
-# copy (none was made yet, or a later run, e.g. with -Refresh, captured items the last complete copy lacks).
+# True when the newest run folder of a finished list is not a complete copy (none was made yet, or a later run,
+# e.g. with -Refresh, captured items the last complete copy lacks). Lists finished in a single run get one too,
+# so every finished list has a <run>_complete folder: renaming the run's own folder instead is not safe on
+# cloud-mounted drives right after writing it.
 function Test-NeedsComplete([string]$ListOut) {
     $idx = Get-RunIndexes $ListOut
-    if ($idx.Count -lt 2) { return $false }
+    if ($idx.Count -lt 1) { return $false }
     $newest = $idx | Sort-Object { Get-RunBase $_.BaseName }, { $_.BaseName -like '*_complete' } -Descending | Select-Object -First 1
     -not (Test-CompleteIndex $newest)
 }
@@ -547,7 +549,7 @@ function Write-CompleteFolder([string]$Section, [string]$StoreKey, [string]$Dir,
     if (Test-Path $all) { $ticks = @('--ticks-from', $all) }
     & $Python -I $Converter (Write-Combined $StoreKey $Dir $json) --out $script:ListOut --folder "$($RunStamp)_complete" --complete-note @ticks | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host '  build_markdown.py failed writing the complete folder.' -ForegroundColor Red; return }
-    Write-Host "  The list is complete over several runs: all of it is now in one folder." -ForegroundColor Green
+    Write-Host "  The list is complete: all of it is now in one folder." -ForegroundColor Green
     $null = Update-CompleteSuffix $script:ListOut          # an older complete copy gets its plain name back
     Update-AllRuns $Section $StoreKey $Dir $ListName
 }

@@ -446,7 +446,7 @@ def main():
     ap.add_argument("--rebuild-note", action="store_true",
                     help="mark the index as rebuilt from every saved record of the list (run.ps1 -Rebuild)")
     ap.add_argument("--complete-note", action="store_true",
-                    help="mark the index as the whole list, gathered over several runs (written by run.ps1 when a list completes)")
+                    help="mark the index as the whole list (written by run.ps1 when a list completes)")
     ap.add_argument("--all-runs", action="store_true",
                     help="write <out>/all_runs.md: one index over every saved item, linking into the run folders")
     ap.add_argument("--search", action="append", default=[], metavar="DIR",
@@ -578,10 +578,10 @@ def build(json_path: Path, out: Path, force: bool, index_only: bool = False, tic
              f"{len(qs)} of {data.get('total', len(qs))} questions captured"
              + (f"; {len(missing_sol)} without a solution." if missing_sol else "."), ""]
     if complete:
-        name = re.sub(r"_complete$", "", name)   # the run that finished the list
-        lines[0] += f" · complete {name}"
-        lines += [f"Every item of this list, gathered over several runs and written together when run `{name}` "
-                  f"finished the list. The earlier run folders beside it hold the same items as each run captured them.", ""]
+        run = re.sub(r"_complete$", "", name)    # the run that finished the list (the index keeps the folder's name)
+        lines[0] += f" · complete {run}"
+        lines += [f"Every item of this list, written together when run `{run}` finished the list. The run folders "
+                  f"beside it hold the same items as each run captured them.", ""]
     elif rebuilt:
         lines[0] += f" · rebuilt {name}"
         lines += [f"Rebuilt in `{name}` from every record saved for this list (`run.ps1 -Rebuild`), without visiting "
