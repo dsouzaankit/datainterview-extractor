@@ -32,14 +32,14 @@ function Get-OutlineCourse([string]$Course, [string]$RoadmapFolder) {
     if ($script:OutlineCourseCache.ContainsKey($key)) { return $script:OutlineCourseCache[$key] }
     $info = $null
     $cands = @(foreach ($rm in $CourseCatalog) { foreach ($c in $rm.Courses) { if ($c.Slug -eq $Course) {
-        [pscustomobject]@{ Dir = Join-Path (Join-Path (Join-Path $OutRoot 'Roadmaps') $rm.Folder) $c.Folder; Same = ($rm.Folder -eq $RoadmapFolder) } } } })
+        [pscustomobject]@{ Dir = Get-CourseDir $rm.Folder $c.Folder; Same = ($rm.Folder -eq $RoadmapFolder) } } } })
     $dir = @($cands | Sort-Object { -not $_.Same } | Where-Object { Test-Path -LiteralPath $_.Dir } | Select-Object -First 1).Dir
     $meta = Join-Path (Get-StoreDir (Get-CourseStoreKey @{ Course = $Course })) '_meta.json'
     if ($dir) {
         $info = @{ Dir = $dir; Lessons = @{}; Width = 2 }
         if (Test-Path $meta) {
             try {
-                $m = Get-Content $meta -Raw -Encoding UTF8 | ConvertFrom-Json
+                $m = Read-JsonFile $meta
                 $i = 0
                 foreach ($s in @($m.slugs)) { $i++; $info.Lessons[[string]$s] = $i }
                 $info.Width = [Math]::Max(2, "$($m.total)".Length)
@@ -89,6 +89,7 @@ function Find-StepFiles($Item, [string]$RoadmapFolder) {
 }
 
 # ---------------------------------------------------------------- Markdown
+function Format-CapturedAt($CapturedAt) { ([datetime]$CapturedAt).ToLocalTime().ToString('yyyy-MM-dd HH:mm') }
 function ConvertTo-MdText([string]$s) { ($s -replace '([\\`*_\[\]|])', '\$1').Trim() }
 function Get-MdLink([string]$Text, [string]$Target) { "[$(ConvertTo-MdText $Text)](<$Target>)" }
 
@@ -100,7 +101,7 @@ function Write-OutlineMarkdown($Rm, [string]$Dir, $CapturedAt) {
     if ($Rm.pace)     { $L.Add("- Estimated pace: $(ConvertTo-MdText $Rm.pace)") }
     if ($Rm.progress) { $L.Add("- Progress: $(ConvertTo-MdText $Rm.progress)") }
     if ($Rm.next -and $Rm.next.href) { $L.Add("- Up next: $(Get-MdLink $Rm.next.title ($Site + $Rm.next.href))") }
-    $L.Add("- From $(Get-MdLink 'My roadmaps' "$Site/roadmaps") on $(([datetime]$CapturedAt).ToLocalTime().ToString('yyyy-MM-dd HH:mm')) · PDF: [_roadmap.pdf](<_roadmap.pdf>)")
+    $L.Add("- From $(Get-MdLink 'My roadmaps' "$Site/roadmaps") on $(Format-CapturedAt $CapturedAt) · PDF: [_roadmap.pdf](<_roadmap.pdf>)")
     $L.Add('')
     $L.Add('## Topics')
     $L.Add('')
@@ -175,7 +176,7 @@ ol{margin:2pt 0 4pt;padding-left:24pt} li{margin:1pt 0;break-inside:avoid} .lab{
     if ($Rm.pace)     { [void]$h.Append("<p class=meta>Estimated pace: $(& $e $Rm.pace)</p>") }
     if ($Rm.progress) { [void]$h.Append("<p class=meta>Progress: $(& $e $Rm.progress)</p>") }
     if ($Rm.next -and $Rm.next.href) { [void]$h.Append("<p class=meta>Up next: <a href=""$(& $e ($Site + $Rm.next.href))"">$(& $e $Rm.next.title)</a></p>") }
-    [void]$h.Append("<p class=meta>From <a href=""$Site/roadmaps"">My roadmaps</a> on $(([datetime]$CapturedAt).ToLocalTime().ToString('yyyy-MM-dd HH:mm'))</p>")
+    [void]$h.Append("<p class=meta>From <a href=""$Site/roadmaps"">My roadmaps</a> on $(Format-CapturedAt $CapturedAt)</p>")
     [void]$h.Append('<h2>Topics</h2><table><tr><th>#</th><th>Topic</th><th>Steps</th><th>Learn</th><th>Practice</th></tr>')
     $n = 0
     foreach ($t in @($Rm.topics)) { $n++; [void]$h.Append("<tr><td>$n</td><td>$(& $e $t.name)</td><td>$(& $e $t.steps)</td><td>$($t.learn.count)</td><td>$($t.practice.count)</td></tr>") }

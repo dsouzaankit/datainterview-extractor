@@ -16,20 +16,23 @@
 param([switch]$Clear)
 
 if (-not $Here) { $Here = $PSScriptRoot }      # run on its own rather than loaded by run.ps1
-$LoginConfigPath = Join-Path $Here 'config.json'
+if (-not (Get-Command Read-ConfigFile -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot 'common.ps1') }
 $script:AutoLoginFails = 0
 # Signed out = the page shows "Sign In" / "Log in" links. Signed in = back on the site, off the login and
 # signup pages, and no such links.
 $SignedOutJs = "!!document.querySelector('a[href^=""/signup""], a[href^=""/login""]')"
 $SignedInJs  = "location.hostname.endsWith('datainterview.com') && !/^\/(login|signup)/.test(location.pathname) && document.readyState === 'complete' && !($SignedOutJs)"
 
-function Read-ConfigJson {
-    if (Test-Path $LoginConfigPath) {
-        try { return (Get-Content $LoginConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json) } catch {}
-    }
-    [pscustomobject]@{}
+function Read-ConfigJson { $c = Read-ConfigFile; if ($c) { $c } else { [pscustomobject]@{} } }
+function Write-ConfigJson($Obj) { $Obj | ConvertTo-Json -Depth 5 | Set-Content -Path $ConfigJsonPath -Encoding UTF8 }
+
+# True once the page shows the site signed in, and still does 2 seconds later (it settles after signing in)
+function Test-SignedIn {
+    $in = $false
+    try { $in = Invoke-Js $SignedInJs } catch { try { Connect-Page } catch {} }
+    if ($in) { Start-Sleep -Seconds 2; $in = -not (Invoke-Js $SignedOutJs) }
+    [bool]$in
 }
-function Write-ConfigJson($Obj) { $Obj | ConvertTo-Json -Depth 5 | Set-Content -Path $LoginConfigPath -Encoding UTF8 }
 
 # Asks for the email and password and saves them (password encrypted) in config.json.
 function Set-SavedLogin {
@@ -43,7 +46,7 @@ function Set-SavedLogin {
     $login = [pscustomobject]@{ Email = $email; Password = (ConvertFrom-SecureString $pw) }
     $cfg | Add-Member -NotePropertyName Login -NotePropertyValue $login -Force
     Write-ConfigJson $cfg
-    Write-Host "Saved in $LoginConfigPath (the password is encrypted for this Windows account on this PC)." -ForegroundColor Green
+    Write-Host "Saved in $ConfigJsonPath (the password is encrypted for this Windows account on this PC)." -ForegroundColor Green
 }
 function Clear-SavedLogin {
     $cfg = Read-ConfigJson
@@ -92,8 +95,7 @@ function Invoke-AutoLogin {
             $t0 = Get-Date
             while (((Get-Date) - $t0).TotalSeconds -lt 30) {
                 Start-Sleep -Seconds 1
-                try { $signedIn = Invoke-Js $SignedInJs } catch { try { Connect-Page } catch {} }
-                if ($signedIn) { Start-Sleep -Seconds 2; $signedIn = -not (Invoke-Js $SignedOutJs); if ($signedIn) { break } }
+                if ($signedIn = Test-SignedIn) { break }
             }
         }
     } finally { $login.Password = $null }

@@ -32,7 +32,8 @@ function Get-CourseJobs($Cfg) {
         }
     }
 }
-function Get-CourseOut($Job) { Join-Path (Join-Path (Join-Path $OutRoot 'Roadmaps') $Job.RoadmapFolder) $Job.CourseFolder }
+function Get-CourseDir([string]$RoadmapFolder, [string]$CourseFolder) { Join-Path (Join-Path (Join-Path $OutRoot 'Roadmaps') $RoadmapFolder) $CourseFolder }
+function Get-CourseOut($Job) { Get-CourseDir $Job.RoadmapFolder $Job.CourseFolder }
 function Get-CourseStoreKey($Job) { 'course_' + ($Job.Course -replace '[^a-z0-9]+', '_') }
 function Get-CourseLabel($Job) { "Roadmaps/$($Job.RoadmapTitle)/$($Job.CourseFolder)" }
 
@@ -116,14 +117,14 @@ function Find-TitledPdf($Files, [string]$Title) {
 
 # Combined file of a course's records, in lesson order, for the converter (_index.md, -Rebuild)
 function Write-CourseCombined($Job, [string]$Store) {
-    $meta = Get-Content (Join-Path $Store '_meta.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $meta = Read-JsonFile (Join-Path $Store '_meta.json')
     $recs = foreach ($s in $meta.slugs) {
         $p = Join-Path $Store "q_$s.json"
-        if (Test-Path $p) { Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json }
+        if (Test-Path $p) { Read-JsonFile $p }
     }
     $obj = [ordered]@{ section = 'course'; course = $Job.Course; courseFolder = $Job.CourseFolder; roadmapTitle = $Job.RoadmapTitle
         total = $meta.total; order = @($meta.slugs); lessons = @($meta.lessons); questions = @($recs) }
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) "datainterview_$(Get-CourseStoreKey $Job).json"
+    $tmp = Get-TempJson (Get-CourseStoreKey $Job)
     [IO.File]::WriteAllText($tmp, ($obj | ConvertTo-Json -Depth 20 -Compress), $Utf8)
     $tmp
 }
@@ -151,7 +152,7 @@ function Repair-LessonNumbers([string]$Out, $Lessons, [string[]]$Slugs, [int]$Wi
         $num = $n.ToString().PadLeft($Width, '0')
         $recPath = Join-Path $Store "q_$($Slugs[$i]).json"
         $rec = $null
-        if (Test-Path -LiteralPath $recPath) { try { $rec = Get-Content -LiteralPath $recPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch {} }
+        if (Test-Path -LiteralPath $recPath) { try { $rec = Read-JsonFile $recPath } catch {} }
         # the files are named after the lesson page's title (kept in the record), else the sidebar's
         $titles = @(@($rec.title, $Lessons[$i].title) | Where-Object { $_ } | ForEach-Object { Get-SafeTitle $_ } | Select-Object -Unique)
         $mine = @($files | Where-Object { ($_.BaseName -replace '^\d+ - ', '') -in $titles })
@@ -215,7 +216,7 @@ function Export-Course($Job) {
     $pdfMapPath = Join-Path $store '_meta_pdfs.json'          # lesson slug -> its PDF's file name
     $pdfMap = @{}
     if (Test-Path $pdfMapPath) {
-        try { (Get-Content $pdfMapPath -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $pdfMap[$_.Name] = $_.Value } } catch {}
+        try { (Read-JsonFile $pdfMapPath).PSObject.Properties | ForEach-Object { $pdfMap[$_.Name] = $_.Value } } catch {}
     }
     $savePdfMap = { [IO.File]::WriteAllText($pdfMapPath, ([pscustomobject]$pdfMap | ConvertTo-Json -Depth 3), $Utf8) }
     if ($renamed.Count) {

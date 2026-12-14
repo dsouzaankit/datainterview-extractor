@@ -137,13 +137,6 @@
     const gone = await waitFor(() => { const p = activePanel(); return p && !TEASER_RE.test(p.innerText) ? p : null; }, timeout, 250);
     return !gone;
   }
-  function clickTab(name) {
-    const t = [...document.querySelectorAll('[role=tab]')].find((x) => x.innerText.trim() === name);
-    if (!t) return false;
-    t.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
-    t.click();
-    return true;
-  }
   const leafTexts = (el) => [...el.querySelectorAll('div,span,a,li')]
     .filter((e) => ![...e.children].some((c) => c.tagName !== 'IMG' && c.tagName !== 'svg'))
     .map((e) => e.textContent.trim()).filter(Boolean);

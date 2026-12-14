@@ -81,7 +81,7 @@ if ($SetLogin -or $ClearLogin) {
 if ($CheckOnly) {
     $cfg = [pscustomobject]@{ Sections = @('questions'); Roles = @('data_engineer'); Difficulties = @('medium') }
 } elseif ($UseSaved -and (Test-Path (Join-Path $Here 'config.json'))) {
-    $cfg = Get-Content (Join-Path $Here 'config.json') -Raw | ConvertFrom-Json
+    $cfg = Read-JsonFile $ConfigJsonPath
 } else {
     $cfg = & (Join-Path $Here 'config.ps1') | Select-Object -Last 1
 }
@@ -359,9 +359,7 @@ function Invoke-Login {
     $canRead = $true; try { $null = [Console]::KeyAvailable } catch { $canRead = $false }
     while ($true) {
         Start-Sleep -Seconds 2
-        $done = $false
-        try { $done = Invoke-Js $SignedInJs } catch { try { Connect-Page } catch {} }
-        if ($done) { Start-Sleep -Seconds 2; if (-not (Invoke-Js $SignedOutJs)) { break } }
+        if (Test-SignedIn) { break }
         if ($canRead -and [Console]::KeyAvailable) {
             $k = [Console]::ReadKey($true)
             if ($k.Key -eq 'Enter') { break }
@@ -423,7 +421,7 @@ function Resolve-Store([string]$Section, [string]$Name, [string]$StoreKey) {
         $oldStore = Get-StoreDir "coding_$Name"
         $oldMeta = Join-Path $oldStore '_meta.json'
         if ((Test-Path $oldMeta) -and -not (Get-ChildItem $DataDir -Directory -Filter "coding_${Name}_*" -ErrorAction SilentlyContinue)) {
-            $ol = (Get-Content $oldMeta -Raw -Encoding UTF8 | ConvertFrom-Json).lang
+            $ol = (Read-JsonFile $oldMeta).lang
             if ($ol -and "$($ol.code)" -eq "$CodeLang" -and "$($ol.db)" -eq "$DbLang") {
                 Move-Item -LiteralPath $oldStore -Destination $store
                 Write-Host "  Using the $((Get-ChildItem $store -Filter 'q_*.json').Count) records already saved with these languages."
@@ -454,7 +452,7 @@ function Write-QuestionMarkdown([string]$RecordPath) {
 }
 function Update-Index([string]$StoreKey, [string]$Dir) {
     # the combined JSON for an index refresh goes to %TEMP%, so refreshing after every item stays quick on slow drives
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) "datainterview_index_$StoreKey.json"
+    $tmp = Get-TempJson "index_$StoreKey"
     & $Python -I $Converter (Write-Combined $StoreKey $Dir $tmp $script:RunSlugs) --index-only --out $script:ListOut --folder $RunStamp --run-note | Out-Null
 }
 
@@ -467,7 +465,7 @@ function Update-AllRuns([string]$Section, [string]$StoreKey, [string]$Dir, [stri
         $old = Join-Path $r.FullName $ListName
         if (Test-Path $old) { $search += @('--search', $old) }
     }
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) "datainterview_all_$StoreKey.json"
+    $tmp = Get-TempJson "all_$StoreKey"
     $idx = & $Python -I $Converter (Write-Combined $StoreKey $Dir $tmp) --all-runs --out $script:ListOut @search
     if ($LASTEXITCODE -eq 0 -and $idx) { Write-Host "  Combined index: $idx" }
 }
@@ -544,7 +542,7 @@ function Update-CompleteSuffix([string]$ListOut) {
 # It is written under its final name: renaming a folder just after writing hundreds of files into it splits it
 # on cloud-mounted drives (rclone keeps uploading files still queued to the old name).
 function Write-CompleteFolder([string]$Section, [string]$StoreKey, [string]$Dir, [string]$ListName) {
-    $json = Join-Path ([IO.Path]::GetTempPath()) "datainterview_complete_$StoreKey.json"
+    $json = Get-TempJson "complete_$StoreKey"
     $ticks = @(); $all = Join-Path $script:ListOut 'all_runs.md'
     if (Test-Path $all) { $ticks = @('--ticks-from', $all) }
     & $Python -I $Converter (Write-Combined $StoreKey $Dir $json) --out $script:ListOut --folder "$($RunStamp)_complete" --complete-note @ticks | Out-Null
@@ -558,7 +556,7 @@ function Write-CompleteFolder([string]$Section, [string]$StoreKey, [string]$Dir,
 function Import-OldResult([string]$Name, [string]$Dir) {
     $old = Join-Path $DataDir "datainterview_$Name.json"
     if ((Get-ChildItem $Dir -Filter '*.json' -ErrorAction SilentlyContinue) -or -not (Test-Path $old)) { return }
-    $data = Get-Content $old -Raw -Encoding UTF8 | ConvertFrom-Json
+    $data = Read-JsonFile $old
     foreach ($q in $data.questions) { Save-Record $Dir ($q | ConvertTo-Json -Depth 20 -Compress) | Out-Null }
     $meta = [ordered]@{ role = $data.role; difficulty = $data.difficulty; name = $Name; filters = $data.filters; total = $data.total; slugs = @($data.questions.slug) }
     [IO.File]::WriteAllText((Join-Path $Dir '_meta.json'), ($meta | ConvertTo-Json -Depth 5), $Utf8)
@@ -572,7 +570,7 @@ function Get-DoneSlugs([string]$Dir) {
 # Joins the per-question files into datainterview_<name>.json (the converter's input). No re-parsing.
 function Write-Combined([string]$Name, [string]$Dir, [string]$OutFile = '', $Only = $null) {
     $metaPath = Join-Path $Dir '_meta.json'
-    $meta = if (Test-Path $metaPath) { Get-Content $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+    $meta = if (Test-Path $metaPath) { Read-JsonFile $metaPath } else { $null }
     $files = @(Get-ChildItem $Dir -Filter 'q_*.json')
     $done = @{}; foreach ($f in $files) { $done[$f.BaseName.Substring(2)] = $true }
     $files += @(Get-ChildItem $Dir -Filter 'err_*.json' | Where-Object { -not $done[$_.BaseName.Substring(4)] })
@@ -623,7 +621,7 @@ if ($Rebuild) {
                 continue
             }
             Write-Host '  Roadmap outlines (Markdown; the PDFs are left as they are)'
-            foreach ($row in @(Write-RoadmapOutlines (Get-Content $OutlineRecord -Raw -Encoding UTF8 | ConvertFrom-Json) -NoPdf)) {
+            foreach ($row in @(Write-RoadmapOutlines (Read-JsonFile $OutlineRecord) -NoPdf)) {
                 $results += [pscustomobject]@{ List = $row.List; Saved = $row.Saved; Failed = 0; Status = 'rebuilt' }
             }
             continue
@@ -657,7 +655,7 @@ if ($Rebuild) {
             continue
         }
         Write-Host "  $label - $saved saved, $failed failed -> $script:ListOut\$RunStamp"
-        $runJson = Join-Path ([IO.Path]::GetTempPath()) "datainterview_rebuild_$storeKey.json"
+        $runJson = Get-TempJson "rebuild_$storeKey"
         & $Python -I $Converter (Write-Combined $storeKey $store $runJson) --out $script:ListOut --folder $RunStamp --rebuild-note | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "build_markdown.py failed for $label." }
         Update-AllRuns $section $storeKey $store $name
@@ -699,7 +697,7 @@ foreach ($job in $jobs) {
     $metaPath = Join-Path $store '_meta.json'
     $doneSlugs = Get-DoneSlugs $store
     if (-not $Refresh -and (Test-Path $metaPath)) {
-        $meta = Get-Content $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $meta = Read-JsonFile $metaPath
         $have = @{}; foreach ($x in $doneSlugs) { $have[$x] = $true }
         $missing = @($meta.slugs | Where-Object { -not $have[$_] })
         if ($meta.slugs -and $missing.Count -eq 0) {
@@ -809,13 +807,13 @@ foreach ($job in $jobs) {
     $jsonPath = Write-Combined $storeKey $store                      # everything saved so far, for your records
     Write-Host "  Saved $jsonPath"
     if ($script:RunSlugs.Count) {                                    # this run's folder: only what it captured
-        $runJson = Join-Path ([IO.Path]::GetTempPath()) "datainterview_run_$storeKey.json"
+        $runJson = Get-TempJson "run_$storeKey"
         & $Python -I $Converter (Write-Combined $storeKey $store $runJson $script:RunSlugs) --out $script:ListOut --folder $RunStamp --run-note
         if ($LASTEXITCODE -ne 0) { throw "build_markdown.py failed for $name." }
     } else { Write-Host '  Nothing new captured in this run, so no run folder was made.' }
     Update-AllRuns $section $storeKey $store $name
     $saved = (Get-DoneSlugs $store).Count
-    $total = if (Test-Path $metaPath) { (Get-Content $metaPath -Raw | ConvertFrom-Json).total } else { $s.total }
+    $total = if (Test-Path $metaPath) { (Read-JsonFile $metaPath).total } else { $s.total }
     $status = if ($stopAll) { 'stopped - run again to resume' } elseif ($saved -lt $total) { 'some failed - run again to retry' } else { 'complete' }
     if ($status -eq 'complete' -and $total -gt 0 -and (Test-NeedsComplete $script:ListOut)) { Write-CompleteFolder $section $storeKey $store $name }
     elseif (Update-CompleteSuffix $script:ListOut) { Update-AllRuns $section $storeKey $store $name }

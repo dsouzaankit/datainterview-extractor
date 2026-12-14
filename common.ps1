@@ -38,9 +38,15 @@ function Resolve-OutDir([string]$Path) {
     $full
 }
 
+# A JSON file as an object
+function Read-JsonFile([string]$Path) { Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json }
+
+# A scratch file in %TEMP% for build_markdown.py's input: datainterview_<name>.json (cleanup_all.ps1 removes them)
+function Get-TempJson([string]$Name) { Join-Path ([IO.Path]::GetTempPath()) "datainterview_$Name.json" }
+
 # config.json as an object, or $null when there is none (or it cannot be read)
 function Read-ConfigFile {
-    if (Test-Path $ConfigJsonPath) { try { return (Get-Content $ConfigJsonPath -Raw | ConvertFrom-Json) } catch {} }
+    if (Test-Path $ConfigJsonPath) { try { return (Read-JsonFile $ConfigJsonPath) } catch {} }
     $null
 }
 
